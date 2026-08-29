@@ -1,0 +1,337 @@
+# recorder
+
+Headless Windows screen recorder. One hotkey, one tray icon, no UI. FFmpeg does the media
+work; this is the controller around it.
+
+## What this is, and what it assumes
+
+A personal tool, built and tuned against one machine, published in case the measurements are
+useful to someone else. It assumes:
+
+- **Windows 10 2004 (19041) or newer.** WGC capture needs it; so does the uncapturable HUD.
+- **An AMD GPU. This has only ever been run on one, an RX 6950 XT.** Every profile encodes with
+  `hevc_amf`, and there is **no hardware detection and no automatic fallback** - on an NVIDIA or
+  Intel machine the profiles fail outright until you edit them. The capture side is
+  vendor-neutral (Windows.Graphics.Capture, a D3D11 video processor, both plain Direct3D), so
+  swapping `hevc_amf` for `hevc_nvenc` or `hevc_qsv` in `recorder.yaml` should be all it takes -
+  but "should" is the operative word: it is untested, and every measured number in this file
+  was taken on AMD and will not carry over.
+- **FFmpeg on PATH**, or `ffmpeg_path` set in the config. Built against gyan.dev 8.1.1.
+- **System audio via the `virtual-audio-capturer` DirectShow device**, which ships with
+  screen-capture-recorder. Microphones are deliberately out of scope.
+
+The numbers throughout this file were measured on an RX 6950 XT at 3440x1440x60, mostly against
+Path of Exile 2. They are recorded because several of them are counter-intuitive and two of them
+contradict AMD's own tuning guide.
+
+## Use
+
+Run `recorder.exe`. A grey circle appears in the tray. Nothing else opens.
+
+Press **Ctrl+Shift+F9**:
+
+- **move the mouse** — the window under the cursor is outlined with a dashed border
+- **click** — records that window
+- **drag** — records that rectangle
+- **click bare desktop** — records the whole display under the cursor
+- **Esc or right-click** — cancel
+
+The icon turns red and beeps. Press **Ctrl+Shift+F9** again to stop: it beeps, and an MP4
+lands in your recordings folder, named like `2026-08-28_143210_Elden Ring.mp4`.
+
+## Configuration
+
+Everything lives in `recorder.yaml` next to the exe, and the exe writes it itself on first
+run - `recorder.exe` alone is a complete install. That first run also asks once where to save
+recordings; cancel and it uses `%USERPROFILE%/Videos/Recordings`. Nothing is asked again. An existing config is never touched: it is
+hand-edited, and losing those edits to a silent rewrite would be worse than missing a new
+default, so a new setting added later has to be copied in by hand (the log says when a config
+was generated). Delete the file to get the current defaults back.
+
+Edit it and save; changes apply to the next recording without a restart. The selected profile is dry-run for 0.2s on every save, so
+a typo gets a double low beep and the last working config stays active — a bad edit cannot
+break your hotkey.
+
+The FFmpeg command is not abstracted. `profiles:` holds raw argv with placeholders
+(`{w} {h} {x} {y} {monitor} {fps}`) substituted at capture time. Codec, rate control,
+filters, audio and container are config edits, never code changes.
+
+### Capture backends
+
+There are two ways frames get grabbed, and which one a profile uses is derived from its argv
+(`capture.backend: auto`), so switching is a one-line change of `profile:`.
+
+| | `ddagrab` | `wgc` |
+|---|---|---|
+| API | Desktop Duplication | Windows.Graphics.Capture |
+| Who captures | FFmpeg itself | this app, piped to FFmpeg as rawvideo bgra |
+| Window capture | a screen rectangle | the actual window — survives moving and occlusion |
+| Under a GPU-saturating game | degrades hard (see below) | different scheduling path; **untested here** |
+| Injection / anti-cheat risk | none | none |
+
+**How `wgc` moves a frame.** Capture, then one `ID3D11VideoProcessor` blit that crops, scales
+and converts BGRA to NV12 on the video hardware, then a readback, then the pipe. NV12 halves
+the bytes for nothing: `hevc_amf` encodes 4:2:0 whatever it is handed, so shipping full 4:4:4
+BGRA spends chroma bandwidth the encoder discards on arrival. Surplus frames are dropped
+before the copy, not after - WGC delivers one frame per presentation, measured at 135/s
+against a requested 60, and ffmpeg was throwing the excess away at the far end after the bus
+had already been paid for it.
+
+Measured at 3440x1440x60, per second of capture:
+
+| | bytes over the bus |
+|---|---|
+| BGRA at the delivered rate | ~2.7 GB/s |
+| BGRA capped to 60 | 1.25 GB/s |
+| NV12 capped to 60 *(current)* | 0.44 GB/s |
+| NV12 capped, `scale: 0.67` | 0.20 GB/s |
+
+**Why `wgc` exists.** Desktop Duplication hands over frames when the *desktop compositor* is
+scheduled. A game holding the 3D engine at ~99% starves the compositor, so DDA delivers 20–40
+fps with heavy jitter regardless of encoder settings — measured directly here, and the reason
+capturing Path of Exile 2 at 100+ fps does not produce a 60 fps file. WGC is tied to the
+target window's own presentation instead. It is **not** a graphics hook: nothing is injected,
+so there is no anti-cheat exposure, but it still reads out of VRAM and may still queue behind
+a saturated GPU. Whether it actually wins here is a measurement nobody has taken yet.
+
+Two things to know when testing it:
+
+- On Windows 10 the yellow capture border cannot be turned off (`IsBorderRequired` needs
+  Windows 11 22000+), so it may show at the frame edges. The log says when this applies.
+- Timing comes from `-use_wallclock_as_timestamps 1`. If playback speed looks wrong, use the
+  `wgc_cfr` profile, but only if delivery actually holds at `capture.fps`.
+- `-shortest` is required on these profiles. EOF on the video pipe does not end the dshow audio
+  input, which never ends by itself, so without it ffmpeg keeps encoding after the stop and has
+  to be killed.
+
+After every recording the log reports the **real** frame rate, counted from the finished file:
+
+```
+real rate: 464 frames in 7.8s = 59.4 fps (requested 60)
+wgc 3440x1440 nv12: 486 captured, 486 written, 0 dropped (pipe backed up), 575 skipped (over rate), 0 size mismatches, 62.0 fps
+```
+
+`dropped` is the number that matters: frames captured and then thrown away because the pipe
+could not take them. `skipped` is not a loss - those are frames beyond `capture.fps` that were
+never wanted. If `dropped` is non-zero, lower `capture.scale`.
+
+That number is the point of comparison between the two backends. The container header always
+claims the *requested* rate whatever arrived, which is what hid this problem for so long.
+
+### Profiles
+
+Sizes are per 30s of 1080p60 gameplay, from the benchmark in `tools/`. The `wgc` rows are
+per 30s of **3440x1440**60 Path of Exile 2, which is why they are not comparable to the rest.
+
+| Profile | Codec | Size | VMAF | Cost |
+|---|---|---|---|---|
+| `quality` *(default)* | HEVC cqp22 | 61.4 MB | 97.6 | GPU, ~25% core |
+| `balanced` | HEVC cqp24 | 44.7 MB | 96.7 | GPU, ~25% core |
+| `small` | HEVC cqp28 | 23.2 MB | 92.0 | GPU, ~25% core |
+| `archive` | x264 medium crf20 | 32.1 MB | 96.9 | **~4.7 CPU cores** |
+| `h264` | H.264 cqp22 | 64.5 MB | 97.1 | GPU |
+| `silent` | HEVC cqp22, no audio | — | — | GPU |
+| `wgc` | HEVC cqp26 via WGC | 138 MB | 96.4 | GPU + a pipe |
+| `wgc_cfr` | as `wgc`, constant rate | 138 MB | 96.4 | GPU + a pipe |
+| `wgc_small` | HEVC cqp30 via WGC | 78 MB | 88.9 | GPU + a pipe |
+| `wgc_viz` | as `wgc`, burned-in audio meter | ~as `wgc` | as `wgc` | GPU + one CPU pass |
+
+`archive` gives the smallest file at a given quality by a wide margin, but ~4.7 of 8 cores
+at 1080p means roughly 11 cores would be needed for full 3440×1440. Use it for regions up
+to ~1080p, and check the log for dropped frames afterwards.
+
+### Burned-in data
+
+`wgc_viz` draws a live stereo volume meter into the bottom-right of the picture. It is the same
+capture and encoder as `wgc`; the only difference is a `-filter_complex` in the profile, so it
+is a config change rather than a code path. The pixels are **in the file** and no edit gets the
+original back, which is why it is a separate profile and not a default.
+
+Two things were measured rather than assumed:
+
+- **A meter, not a waveform.** On a quiet source (-45 dBFS, roughly what desktop audio idles
+  at) `showwaves` draws a 1px line that is invisible at that level and is then largely destroyed
+  by 4:2:0 subsampling and the encoder. `showvolume` stays legible down to -45 dB and scales
+  monotonically with level. Boosting the visualiser branch is possible - it is a separate branch
+  and would not touch the recorded audio - but `showvolume` needs no boost to read.
+- **`colorkey`, not `yuva420p`.** `showvolume` renders on opaque black. Keying that black out is
+  what makes only the bars composite; converting the overlay to `yuva420p` instead - the obvious
+  approach - silently produces nothing at all, with no error.
+
+Cost: the base frame has to leave nv12 for `overlay`, which is one full-frame CPU pass. At
+3440x1440x60 the overlay measured within noise of no overlay, and a live capture ran at 64.0 fps
+with **0 dropped frames**. Verified in the output file, not just in the filtergraph: 322 lit
+pixels inside the meter rectangle.
+
+### On-screen readout
+
+While recording, a small overlay shows the profile, elapsed time, the real frame rate, the
+file size so far and the dropped count,
+turning amber the moment frames start being lost. It sits in a corner of the captured area,
+never takes focus and never takes a click.
+
+**It is not in the recording.** `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` makes DWM
+omit the window from every capture path while leaving it on screen. If that call fails the HUD
+does not open at all - a readout burned into the footage is worse than no readout. Needs
+Windows 10 2004 (19041) or newer. Verified by recording the display the HUD was drawn on and
+checking its exact rectangle in the output: 0.0% of the marker colour present.
+
+It will not appear over a true fullscreen-exclusive game, the same limitation every overlay
+has; borderless fullscreen is fine.
+
+Configure under `hud:` - `enabled`, `corner`, `opacity`, `width`.
+
+## CLI
+
+```
+recorder --check                     validate config, list displays, dry-run every profile
+recorder --windows                   dump what the selector would offer for highlighting
+recorder --record-monitor 0          record a display non-interactively
+         [--seconds 6]
+recorder --config <path>             use a specific recorder.yaml
+```
+
+`--check` is the first thing to run if anything misbehaves. It prints the exact argv built.
+
+## Design notes
+
+Recording goes to MKV and is losslessly remuxed to MP4 after a clean stop, so a crash or
+forced kill still leaves a playable file. Stopping writes `q` to FFmpeg's stdin so the
+encoder flushes and the container is finalised; killing is a fallback only, and the log says
+when it happened.
+
+State is an explicit machine (Idle → Selecting → Starting → Recording → Stopping), never
+"is the process alive". If FFmpeg dies mid-recording you get an error beep, a balloon, and
+the argv plus stderr tail in `%LOCALAPPDATA%\recorder\recorder.log`.
+
+Audio is system audio only, via the `virtual-audio-capturer` dshow device. Microphones are
+deliberately out of scope.
+
+## Things established by measurement, not assumption
+
+These are load-bearing. `tools/bench.sh` reproduces them.
+
+**Pipeline**
+
+1. **The dshow audio input must precede the ddagrab input.** FFmpeg opens inputs in order and
+   the dshow device takes ~1.6s; with ddagrab first its clock runs during that window and
+   frames are lost. Over 6s at 1080p60: 257 frames (43 fps) with ddagrab first, 358 (60 fps)
+   with audio first. `-fps_mode cfr` fixes it independently; the profiles use both.
+2. **No `format=nv12` after `hwdownload`.** AMF accepts BGRA and converts on the GPU:
+   0.16 core versus 0.46 at 1080p60, and it retains more detail at the same QP.
+3. **`setparams` must come before the encoder.** AMF otherwise tags output
+   `colour_space=gbr` and players guess the matrix wrong. Output-side `-colorspace` and the
+   `h264_metadata` bsf both fail to correct it.
+4. **Window rects come from `DWMWA_EXTENDED_FRAME_BOUNDS`.** `GetWindowRect` includes an 8px
+   invisible resize border per side, which would be recorded as a transparent margin.
+5. **HEVC in MP4 needs `-tag:v hvc1`** or QuickTime and Safari refuse it. That tag is wrong
+   for H.264, hence `finalize_overrides`.
+
+14. **WGC beats ddagrab under GPU load, and by a lot.** Path of Exile 2 at 3440x1440, same
+    scene, same encoder settings: ddagrab put **47.8 fps** in the file against a requested 60;
+    WGC with NV12 conversion and the rate cap put **58.2 fps** in the file with **zero dropped
+    frames**, while the game was presenting ~140/s. Desktop Duplication is limited by
+    compositor scheduling, which a game pinning the 3D engine starves; WGC is not.
+15. **NV12 conversion belongs on the GPU, not in swscale.** Note 2 below rejects
+    `format=nv12` *after `hwdownload`*, where the conversion is a CPU cost on a full-size BGRA
+    frame that has already crossed the bus. `VideoProcessorBlt` converts before the readback,
+    which is the opposite trade: it halves the bus cost and spends nothing on the CPU. Both
+    notes are correct; the difference is which side of the bus the conversion happens on.
+16. **The video processor's colour space must be stated.** Left alone the driver defaults are
+    commonly studio-range BT.601, which disagrees with the `range=pc` tag `setparams` writes
+    and shows up as washed-out or crushed levels. Set full-range BT.709 explicitly.
+
+17. **cqp22 is wasted at 3440x1440.** Measured on 15s of Path of Exile 2 at 3440x1440x60,
+    VMAF against a CFR master cut from a real recording:
+
+    | QP | VMAF | 1% low | per 30s |
+    |---|---|---|---|
+    | 22 | 99.4 | 94.1 | 235 MB |
+    | 24 | 98.2 | 92.6 | 178 MB |
+    | **26** | **96.4** | **90.6** | **138 MB** |
+    | 28 | 92.7 | 86.9 | 101 MB |
+    | 30 | 88.9 | 83.2 | 78 MB |
+    | 32 | 84.3 | 78.9 | 59 MB |
+
+    qp22 spends 70% more bytes than qp26 for 3 VMAF points nobody can see. qp26 is the knee
+    and is now the `wgc` default. Live recordings run ~20% larger than this table because the
+    master was itself compressed, so expect ~165 MB per 30s.
+18. **AMF preanalysis does nothing under CQP.** AMD's own tuning guide recommends
+    `-preanalysis 1 -pa_taq_mode 2` with CAQ, so it was measured: at qp26, 72.18 MB against
+    72.16 MB plain, VMAF 96.37 against 96.37 - identical to two decimals, and the same null
+    result at qp28. The PA parameters need a rate control mode that adapts bitrate; under CQP
+    they are silently ignored. Do not add them.
+19. **`-usage high_quality` is still wrong even though AMD recommends it.** Their guide targets
+    offline transcoding. See note 7: a 19x throughput collapse, unusable for live capture.
+20. **VMAF against a VFR reference is meaningless.** The first attempt scored qp24 at VMAF 72
+    with a 1% low of 3.2, because wallclock timestamps left the two streams frame-misaligned.
+    Always build a CFR master first and encode the comparisons from that.
+
+**Encoder**
+
+6. **HEVC beats H.264 on both axes here** — smaller *and* faster (384 vs 199 fps in the
+   harness; 59.3 vs 57.0 fps live at 3440×1440). −21% at equal VMAF. It is the default.
+7. **`-usage high_quality` is a trap**: 9 fps at 1080p versus 177 for `transcoding`, a 19×
+   collapse. Never use it.
+8. **QVBR is worse on every axis**: VMAF 87.1 at 31.0 MB where H.264 cqp28 gets VMAF 91.8 at
+   29.8 MB, and it runs at 83 fps. Since VBAQ requires a non-CQP mode, VBAQ is unusable in
+   practice. CQP only.
+9. **B-frames are not worth it**: −2 to −6% at equal quality for a third of the throughput.
+   And `-qp_b` defaults to `auto`, which resolves to roughly 22 regardless of `qp_i`, so at
+   qp26 the B-frames cost more than the P-frames and the file *doubled* (73.2 MB vs 35.3 with
+   `-qp_b 26`). If you ever enable `-bf`, always pin `-qp_b`. `hevc_amf` rejects B-frames on
+   this hardware anyway, and rejects QVBR outright (`Init() failed with error 4`).
+10. **Half resolution is a bad trade**, contrary to how OBS was configured here. 1920×1080 →
+    960×540 scored VMAF 81.1 with a 1% low of 58.4, while full-res x264 medium crf24 was
+    *smaller* (19.3 vs 22.1 MB) at VMAF 93.1. Raise the QP or drag a tighter region instead.
+11. **`-g 120` costs +2.5%** with VMAF unchanged. Keyframes every 2s are effectively free.
+12. **Denoise does not help this content** (2.49 → 2.44 MB); it is not noise-limited.
+13. **x265 is not worth it here**: x265 `fast` reaches VMAF 94 at 18.9 MB but needs ~8.7
+    cores, where x264 `slow` gets 19.5 MB on ~5.8. x264 dominates the CPU/size trade.
+
+One `hwdownload` per frame is unavoidable on this FFmpeg build: `h264_amf` rejects ddagrab's
+d3d11 BGRA texture (`SubmitInput` error 18) and `scale_d3d11` fails to configure on every
+variant. A build where `scale_d3d11` works would remove ~0.1 core and ~500 MB/s of PCIe at
+1080p. Capture, colour conversion and encode are all on the GPU regardless.
+
+## Licence
+
+MIT - see [LICENSE](LICENSE).
+
+## Build
+
+```
+dotnet build                     # debug
+dotnet publish -c Release        # single self-contained exe, ~49 MB
+```
+
+Requires the .NET 10 SDK. Only `recorder.exe` needs copying - it writes its own config.
+
+## Start at login
+
+Tray menu, **Start with Windows** - a per-user `Run` key, no elevation needed to set.
+
+The catch is that nothing started from `Run` is elevated, so the hotkey will not fire while an
+elevated window has focus. If you need that, use Task Scheduler instead: trigger "At log on",
+action `recorder.exe`, and tick **Run with highest privileges**.
+
+## Known limits
+
+- The capture rectangle is fixed at start. Moving or resizing the window mid-recording does
+  not follow it. On the `wgc` backend a *window* selection does follow the window, because the
+  window itself is the capture target, but its size is still fixed at start — resizing it
+  leaves stale edges, counted as "size mismatches" in the log.
+- A capture that cannot keep up drops frames rather than falling behind. On `wgc` the count is
+  in the log; on `ddagrab` FFmpeg cannot see its own duplication, so only the real-rate line
+  reveals it.
+- `capture.scale` below 1.0 is a real quality loss. Upscaling on playback hides the resample,
+  it does not undo it, and small text goes first. It is the last resort, after NV12.
+- A region cannot span two displays; it is clamped to the display where the drag began.
+- No pause. Stop and start again.
+- The HUD cannot show over a fullscreen-exclusive game, and does not open at all on Windows
+  builds older than 10 2004, where it could not be hidden from the capture.
+- A recording stops by itself if the captured window closes, if the output drive falls below
+  `output.min_free_gb`, or after `output.max_minutes`. Each says why in the log and a balloon,
+  and finalises the file the same way a manual stop does.
+- The selector shows a frozen screenshot, so a fullscreen exclusive game may appear black in
+  the overlay preview. The recording itself is unaffected.

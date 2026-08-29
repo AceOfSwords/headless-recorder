@@ -1,0 +1,385 @@
+namespace Recorder;
+
+internal static class Program
+{
+    [STAThread]
+    private static int Main(string[] argv)
+    {
+        var args = argv.ToList();
+
+        string cfgPath = Config.DefaultPath;
+        int ci = args.IndexOf("--config");
+        if (ci >= 0 && ci + 1 < args.Count)
+        {
+            cfgPath = args[ci + 1];
+            args.RemoveRange(ci, 2);
+        }
+
+        // Before anything reads it: a bare exe writes its own config on first run, so the only
+        // file that has to be copied anywhere is recorder.exe. Done for --check too, which is
+        // otherwise the first thing a new install runs and would report a missing config.
+        bool firstRun = Config.WriteDefaultIfMissing(cfgPath, out var writeErr);
+        if (firstRun)
+            Log.Write("wrote a default config to " + cfgPath);
+        else if (writeErr != null)
+            Log.Write("could not write a default config to " + cfgPath + ": " + writeErr);
+
+        if (args.Any(a => a is "--help" or "-h" or "/?"))
+        {
+            WithConsole(PrintHelp);
+            return 0;
+        }
+
+        if (args.Contains("--check"))
+        {
+            int rc = 0;
+            WithConsole(() => rc = Check(cfgPath));
+            return rc;
+        }
+
+        if (args.Contains("--windows"))
+        {
+            WithConsole(ListWindows);
+            return 0;
+        }
+
+        int mi = args.IndexOf("--record-monitor");
+        if (mi >= 0)
+        {
+            int monitor = mi + 1 < args.Count && int.TryParse(args[mi + 1], out var m) ? m : 0;
+            int seconds = 5;
+            int si = args.IndexOf("--seconds");
+            if (si >= 0 && si + 1 < args.Count && int.TryParse(args[si + 1], out var s)) seconds = s;
+
+            int rc = 0;
+            WithConsole(() => rc = RecordMonitor(cfgPath, monitor, seconds));
+            return rc;
+        }
+
+        // Tray mode. One instance owns the hotkey; a second would silently fail to register it.
+        using var mutex = new Mutex(true, "Local\\recorder-tray-singleton", out bool isNew);
+        if (!isNew)
+        {
+            Log.Write("another instance is already running; exiting");
+            Sounds.Error();
+            return 1;
+        }
+
+        ApplicationConfiguration.Initialize();
+
+        // Asked once, on the run that created the config, and only in tray mode: the CLI modes
+        // are scripted and must never block on a dialog. Everything else about this app is
+        // headless, but a recorder that silently writes to a folder you did not choose is worse
+        // than one question at install time.
+        if (firstRun) AskWhereToSaveRecordings(cfgPath);
+
+        Application.Run(new TrayApp(cfgPath));
+        return 0;
+    }
+
+    /// <summary>
+    /// First-run folder prompt. Cancelling is a legitimate answer - the embedded default is
+    /// %USERPROFILE%/Videos/Recordings, which exists on every Windows install - so this never
+    /// blocks startup and never insists.
+    /// </summary>
+    private static void AskWhereToSaveRecordings(string cfgPath)
+    {
+        try
+        {
+            var cfg = Config.Load(cfgPath, out _);
+            var current = Environment.ExpandEnvironmentVariables(cfg.Output.Directory);
+
+            using var dlg = new FolderBrowserDialog
+            {
+                Description = "Where should recordings be saved?" + Environment.NewLine +
+                              Environment.NewLine +
+                              "This is asked once. Change it any time under output.directory " +
+                              "in recorder.yaml, or from the tray menu's Edit config.",
+                UseDescriptionForTitle = true,
+                SelectedPath = Directory.Exists(current)
+                    ? current
+                    : Environment.GetFolderPath(Environment.SpecialFolder.MyVideos),
+                ShowNewFolderButton = true,
+            };
+
+            if (dlg.ShowDialog() != DialogResult.OK || string.IsNullOrWhiteSpace(dlg.SelectedPath))
+            {
+                Log.Write($"first run: kept the default recordings folder ({current})");
+                return;
+            }
+
+            if (Config.TrySetOutputDirectoryInFile(cfgPath, dlg.SelectedPath, out var err))
+            {
+                try { Directory.CreateDirectory(dlg.SelectedPath); } catch { }
+                Log.Write("first run: recordings folder set to " + dlg.SelectedPath);
+            }
+            else
+            {
+                Log.Write("first run: could not save the chosen folder: " + err);
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Write("first run: folder prompt failed: " + ex.Message);
+        }
+    }
+
+    /// <summary>A WinExe has no console of its own, so borrow the caller's for the CLI modes.</summary>
+    private static void WithConsole(Action body)
+    {
+        if (!Win32.AttachConsole(Win32.ATTACH_PARENT_PROCESS)) Win32.AllocConsole();
+        try { body(); }
+        finally { try { Console.Out.Flush(); } catch { } }
+    }
+
+    private static void PrintHelp()
+    {
+        Console.WriteLine("""
+            recorder - headless region/window screen recorder
+
+              recorder                          run in the tray (default)
+              recorder --check                  validate config, list displays, dry-run profiles
+              recorder --record-monitor N       record a whole display non-interactively
+                       [--seconds S]            duration, default 5
+              recorder --config <path>          use a specific recorder.yaml
+              recorder --help
+
+            In tray mode press the configured hotkey, then either click a window or drag a
+            region. Press it again to stop.
+            """);
+    }
+
+    /// <summary>
+    /// Dumps what the selector overlay would offer for hover-highlighting, topmost first.
+    /// Bounds come from DWMWA_EXTENDED_FRAME_BOUNDS, so they exclude the invisible resize
+    /// border and should match the visible window edges exactly.
+    /// </summary>
+    private static void ListWindows()
+    {
+        var windows = WindowList.Snapshot();
+        Console.WriteLine($"{windows.Count} candidate windows, topmost first:");
+        Console.WriteLine();
+        Console.WriteLine($"  {"bounds",-24} {"raw GetWindowRect",-24} title");
+
+        foreach (var w in windows)
+        {
+            Win32.GetWindowRect(w.Handle, out var raw);
+            var r = raw.ToRectangle();
+            var b = $"{w.Bounds.Width}x{w.Bounds.Height}+{w.Bounds.X}+{w.Bounds.Y}";
+            var rawStr = $"{r.Width}x{r.Height}+{r.X}+{r.Y}";
+            var title = w.Title.Length > 60 ? w.Title[..60] + "..." : w.Title;
+            Console.WriteLine($"  {b,-24} {rawStr,-24} {(title.Length == 0 ? "(untitled)" : title)}");
+        }
+
+        Console.WriteLine();
+        Console.WriteLine("A click on any of these records that rectangle; a click on bare desktop");
+        Console.WriteLine("records the whole display under the cursor.");
+    }
+
+    private static int Check(string cfgPath)
+    {
+        bool allOk = true;
+
+        Console.WriteLine($"config       : {cfgPath}");
+        Console.WriteLine($"  exists     : {File.Exists(cfgPath)}");
+
+        var cfg = Config.Load(cfgPath, out var cfgErr);
+        if (cfgErr != null)
+        {
+            Console.WriteLine($"  ERROR      : {cfgErr}");
+            allOk = false;
+        }
+        else
+        {
+            Console.WriteLine($"  profile    : {cfg.Profile}");
+            Console.WriteLine($"  output dir : {Environment.ExpandEnvironmentVariables(cfg.Output.Directory)}");
+            Console.WriteLine($"  filename   : {cfg.Output.Filename}");
+            Console.WriteLine($"  container  : {cfg.Output.RecordExt} -> {cfg.Output.DeliverExt ?? "(no remux)"}");
+            cfg.Hotkeys.TryGetValue("capture", out var combo);
+            var hk = string.IsNullOrWhiteSpace(combo) ? "Ctrl+Shift+F9" : combo;
+            if (Hotkey.TryParse(hk, out uint hmods, out uint hvk, out var hkErr))
+            {
+                Console.WriteLine($"  hotkey     : {hk}  ->  vk=0x{hvk:X2} ({(Keys)hvk}), mods=0x{hmods:X}");
+            }
+            else
+            {
+                Console.WriteLine($"  hotkey     : {hk}  ->  INVALID: {hkErr}");
+                allOk = false;
+            }
+        }
+
+        Console.WriteLine();
+        Console.WriteLine($"ffmpeg       : {cfg.FfmpegPath}");
+        var (verOk, verLog) = Ffmpeg.RunToCompletion(cfg, new List<string> { "-version" }, 10000);
+        var firstLine = verLog.Split('\n').FirstOrDefault(l => l.Trim().Length > 0)?.Trim() ?? "(no output)";
+        Console.WriteLine($"  {(verOk ? firstLine : "NOT FOUND / FAILED: " + firstLine)}");
+        if (!verOk) allOk = false;
+
+        Console.WriteLine();
+        Console.WriteLine($"wgc          : {(WgcCapture.IsSupported() ? "supported" : "NOT SUPPORTED")}" +
+                          $"  (capture.backend = {cfg.Capture.Backend})");
+
+        Console.WriteLine();
+        var displays = Monitors.All;   // must enumerate before LastSource is meaningful
+        Console.WriteLine($"displays     : via {Monitors.LastSource}");
+        foreach (var m in displays)
+        {
+            Console.WriteLine($"  output_idx {m.OutputIndex}  {m.Bounds.Width}x{m.Bounds.Height} " +
+                              $"at {m.Bounds.X},{m.Bounds.Y}  {m.DeviceName}");
+        }
+
+        Console.WriteLine();
+        Console.WriteLine("profiles     :");
+        if (cfgErr == null)
+        {
+            foreach (var name in cfg.Profiles.Keys)
+            {
+                string backend;
+                try { backend = cfg.BackendFor(name).ToString().ToLowerInvariant(); }
+                catch { backend = "?"; }
+
+                Console.Write($"  {name,-14} {backend,-8} ");
+                bool ok;
+                string log;
+                try { ok = Ffmpeg.DryRun(cfg, name, out log); }
+                catch (Exception ex) { ok = false; log = ex.Message; }
+
+                if (ok)
+                {
+                    Console.WriteLine("OK");
+                }
+                else
+                {
+                    allOk = false;
+                    Console.WriteLine("FAILED");
+                    var reason = log.Split('\n')
+                                    .Select(l => l.Trim())
+                                    .Where(l => l.Length > 0)
+                                    .TakeLast(4);
+                    foreach (var l in reason) Console.WriteLine($"                         {l}");
+                }
+            }
+
+            Console.WriteLine();
+            Console.WriteLine($"resolved argv for '{cfg.Profile}' (1920x1080 region on output 0):");
+            var probe = new CaptureTarget(0, new Rectangle(0, 0, 1920, 1080), "Example", "region");
+            try
+            {
+                var built = Ffmpeg.BuildArgs(cfg, cfg.Profile, probe, "<output>");
+                Console.WriteLine("  " + Ffmpeg.ArgsToDisplayString(built));
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("  ERROR: " + ex.Message);
+                allOk = false;
+            }
+        }
+
+        Console.WriteLine();
+        Console.WriteLine($"log          : {Log.FilePath}");
+        Console.WriteLine(allOk ? "RESULT: ok" : "RESULT: problems found");
+        return allOk ? 0 : 1;
+    }
+
+    private static int RecordMonitor(string cfgPath, int monitorIndex, int seconds)
+    {
+        var cfg = Config.Load(cfgPath, out var err);
+        if (err != null)
+        {
+            Console.WriteLine("config error: " + err);
+            return 1;
+        }
+
+        var mon = Monitors.ByIndex(monitorIndex);
+        var target = CaptureTarget.FromVirtualRect(mon.Bounds, "display" + mon.OutputIndex, "display", out var gerr);
+        if (target == null)
+        {
+            Console.WriteLine("cannot build capture target: " + gerr);
+            return 1;
+        }
+
+        var dir = Environment.ExpandEnvironmentVariables(cfg.Output.Directory);
+        Directory.CreateDirectory(dir);
+        var stem = $"{DateTime.Now:yyyy-MM-dd_HHmmss}_cli";
+        var recordPath = Path.Combine(dir, stem + "." + cfg.Output.RecordExt.TrimStart('.'));
+
+        Console.WriteLine($"recording output_idx {target.OutputIndex} " +
+                          $"{target.Local.Width}x{target.Local.Height} for {seconds}s");
+        Console.WriteLine("profile: " + cfg.Profile);
+
+        var session = Ffmpeg.Start(cfg, cfg.Profile, target, recordPath);
+        Console.WriteLine("argv: " + Ffmpeg.ArgsToDisplayString(session.Args));
+
+        // The HUD runs here too, which is what makes this mode a real test of it: whatever the
+        // overlay draws lands on a screen that this very recording is capturing, so if the
+        // exclusion did not work it will be in the output file for anyone to see.
+        var hudMon = Monitors.ByIndex(cfg.Capture.Monitor);
+        var hud = Hud.TryShow(cfg.Hud, hudMon.Bounds, () =>
+        {
+            var w = session.Wgc;
+            var el = DateTime.UtcNow - session.StartedUtc;
+            long mb = 0;
+            try { mb = new FileInfo(recordPath).Length / 1048576; } catch { }
+            string primary = w != null
+                ? $@"{el:mm\:ss}   {w.FramesWritten / Math.Max(0.001, el.TotalSeconds):0} fps   {mb} MB"
+                : $@"{el:mm\:ss}   {mb} MB";
+            if (w != null && w.FramesDropped > 0) primary += $"   {w.FramesDropped} dropped";
+            var secondary = $"{cfg.Profile}  {target.Local.Width}x{target.Local.Height}";
+            return new HudState(primary, secondary, w != null && w.FramesDropped > 0);
+        });
+        Console.WriteLine("hud: " + (hud != null ? "shown (excluded from capture)" : "not shown"));
+
+        var deadline = DateTime.UtcNow.AddSeconds(seconds);
+        while (DateTime.UtcNow < deadline)
+        {
+            if (session.Proc.HasExited) break;
+            Application.DoEvents();   // the HUD is a window; it needs a pumped message loop
+            Thread.Sleep(50);
+        }
+
+        try { hud?.Close(); hud?.Dispose(); } catch { }
+
+        if (session.Proc.HasExited)
+        {
+            Console.WriteLine($"ffmpeg exited early with code {session.Proc.ExitCode}");
+            Console.WriteLine(session.StderrTail());
+            return 1;
+        }
+
+        bool graceful = Ffmpeg.StopGraceful(session);
+        Console.WriteLine(graceful ? "stopped gracefully" : "WARNING: had to kill ffmpeg");
+
+        if (!File.Exists(recordPath))
+        {
+            Console.WriteLine("no output file was produced");
+            Console.WriteLine(session.StderrTail());
+            return 1;
+        }
+        Console.WriteLine($"wrote {recordPath} ({new FileInfo(recordPath).Length / 1024.0 / 1024.0:N1} MB)");
+
+        var finalPath = recordPath;
+        if (!string.IsNullOrWhiteSpace(cfg.Output.DeliverExt))
+        {
+            var candidate = Path.ChangeExtension(recordPath, "." + cfg.Output.DeliverExt!.TrimStart('.'));
+            if (Ffmpeg.RunFinalize(cfg, cfg.Profile, recordPath, candidate, out var flog))
+            {
+                finalPath = candidate;
+                if (!cfg.Output.KeepRecordFile)
+                {
+                    try { File.Delete(recordPath); } catch { }
+                }
+                Console.WriteLine($"remuxed to {finalPath} " +
+                                  $"({new FileInfo(finalPath).Length / 1024.0 / 1024.0:N1} MB)");
+            }
+            else
+            {
+                Console.WriteLine("finalize failed:");
+                Console.WriteLine(flog);
+                return 1;
+            }
+        }
+
+        Console.WriteLine("RESULT: ok");
+        return 0;
+    }
+}

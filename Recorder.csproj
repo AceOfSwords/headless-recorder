@@ -1,0 +1,47 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.22621.0</TargetFramework>
+    <!-- The Windows-version-specific TFM is what brings in the WinRT projections the
+         Windows.Graphics.Capture backend needs. It is deliberately HIGHER than the minimum
+         we support: 22621 is what makes GraphicsCaptureSession.IsBorderRequired visible to
+         the compiler, while SupportedOSPlatformVersion keeps the app running on Windows 10
+         2004 (19041), the build that introduced CreateFreeThreaded. Anything newer than the
+         minimum is reached behind an ApiInformation check at runtime. -->
+    <SupportedOSPlatformVersion>10.0.19041.0</SupportedOSPlatformVersion>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <AssemblyName>recorder</AssemblyName>
+    <RootNamespace>Recorder</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <DebugType>embedded</DebugType>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <!-- DPI awareness is declared in app.manifest on purpose: it applies at process init,
+         before any window exists. SetHighDpiMode would run too late to be reliable. -->
+    <NoWarn>$(NoWarn);WFO0003</NoWarn>
+    <!-- Console output from the CLI check modes must reach an attached console -->
+    <DisableWinExeOutputInference>true</DisableWinExeOutputInference>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Vortice.Direct3D11" Version="3.8.3" />
+    <PackageReference Include="YamlDotNet" Version="16.3.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="recorder.yaml" CopyToOutputDirectory="PreserveNewest" />
+    <!-- Also embedded, so the exe can write its own config on first run and a bare
+         recorder.exe is a complete install. The copy above is only for running from bin. -->
+    <EmbeddedResource Include="recorder.yaml" LogicalName="recorder.yaml" />
+  </ItemGroup>
+
+</Project>
