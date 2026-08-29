@@ -25,9 +25,7 @@ internal sealed class Hud : Form
     private HudState _state;
     private readonly HudCfg _cfg;
 
-    // Two rows: what you glance at, and what you only read if the first row looks wrong.
-    private static readonly Font PrimaryFont = new("Consolas", 11f, FontStyle.Bold);
-    private static readonly Font SecondaryFont = new("Consolas", 8.25f, FontStyle.Regular);
+    private static readonly Font TextFont = new("Consolas", 10.5f, FontStyle.Bold);
 
     public Hud(HudCfg cfg, Func<HudState> read)
     {
@@ -42,7 +40,7 @@ internal sealed class Hud : Form
         BackColor = Color.Black;
         Opacity = Math.Clamp(cfg.Opacity, 0.1, 1.0);
         DoubleBuffered = true;
-        Size = new Size(cfg.Width, 46);
+        Size = new Size(cfg.Width, 34);
 
         _tick.Tick += (_, _) =>
         {
@@ -142,20 +140,16 @@ internal sealed class Hud : Form
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.Clear(Color.Black);
 
-        // Red dot, then two rows. The dot is the only thing that has to read at a glance while
-        // something else has your attention; the top row is what you check; the dim bottom row
-        // is context you only need when the top row looks wrong.
+        // Red dot, then one line. The dot is the only thing that has to read at a glance while
+        // something else has your attention.
         var dot = new Rectangle(10, Height / 2 - 5, 10, 10);
         using (var b = new SolidBrush(_state.Alert ? Color.FromArgb(255, 200, 60)
                                                    : Color.FromArgb(225, 60, 55)))
             g.FillEllipse(b, dot);
 
-        using var primary = new SolidBrush(_state.Alert ? Color.FromArgb(255, 210, 90)
-                                                        : Color.FromArgb(238, 238, 238));
-        using var secondary = new SolidBrush(Color.FromArgb(150, 150, 150));
-
-        g.DrawString(_state.Primary, PrimaryFont, primary, 28, 5);
-        g.DrawString(_state.Secondary, SecondaryFont, secondary, 29, 26);
+        using var text = new SolidBrush(_state.Alert ? Color.FromArgb(255, 210, 90)
+                                                     : Color.FromArgb(238, 238, 238));
+        g.DrawString(_state.Text, TextFont, text, 28, Height / 2 - TextFont.Height / 2f);
     }
 
     protected override void Dispose(bool disposing)
@@ -169,8 +163,5 @@ internal sealed class Hud : Form
     }
 }
 
-/// <summary>
-/// What the HUD shows. Primary is the row you glance at, Secondary the dim row you read only
-/// when something looks wrong. Alert flips the colour when frames are being lost.
-/// </summary>
-internal readonly record struct HudState(string Primary, string Secondary, bool Alert);
+/// <summary>What the HUD shows. Alert flips the colour when frames are being lost.</summary>
+internal readonly record struct HudState(string Text, bool Alert);

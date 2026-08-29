@@ -47,7 +47,7 @@ internal sealed class HudCfg
     public string Corner { get; set; } = "top_center";
 
     public double Opacity { get; set; } = 0.75;
-    public int Width { get; set; } = 300;
+    public int Width { get; set; } = 470;
 }
 
 internal sealed class SelectorCfg

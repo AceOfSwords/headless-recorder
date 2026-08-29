@@ -76,7 +76,7 @@ hud:
   enabled: true
   corner: top_center     # top_center | top_left | top_right | bottom_center | bottom_left | bottom_right
   opacity: 0.75
-  width: 300
+  width: 470
 
 selector:
   dim: 0.35              # how much to darken the unselected area, 0.0 - 0.9

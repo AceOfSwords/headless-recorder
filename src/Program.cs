@@ -320,12 +320,11 @@ internal static class Program
             var el = DateTime.UtcNow - session.StartedUtc;
             long mb = 0;
             try { mb = new FileInfo(recordPath).Length / 1048576; } catch { }
-            string primary = w != null
-                ? $@"{el:mm\:ss}   {w.FramesWritten / Math.Max(0.001, el.TotalSeconds):0} fps   {mb} MB"
-                : $@"{el:mm\:ss}   {mb} MB";
-            if (w != null && w.FramesDropped > 0) primary += $"   {w.FramesDropped} dropped";
-            var secondary = $"{cfg.Profile}  {target.Local.Width}x{target.Local.Height}";
-            return new HudState(primary, secondary, w != null && w.FramesDropped > 0);
+            string text = w != null
+                ? $@"{cfg.Profile}  {target.Local.Width}x{target.Local.Height}  {el:mm\:ss}  {w.FramesWritten / Math.Max(0.001, el.TotalSeconds):0} fps  {mb} MB"
+                : $@"{cfg.Profile}  {target.Local.Width}x{target.Local.Height}  {el:mm\:ss}  {mb} MB";
+            if (w != null && w.FramesDropped > 0) text += $"  {w.FramesDropped} DROPPED";
+            return new HudState(text, w != null && w.FramesDropped > 0);
         });
         Console.WriteLine("hud: " + (hud != null ? "shown (excluded from capture)" : "not shown"));
 

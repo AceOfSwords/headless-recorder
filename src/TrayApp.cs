@@ -444,7 +444,7 @@ internal sealed class TrayApp : ApplicationContext
     /// </summary>
     private HudState DescribeProgress(RecordingSession? s)
     {
-        if (s == null) return new HudState("--:--", string.Empty, false);
+        if (s == null) return new HudState("--:--", false);
 
         var elapsed = DateTime.UtcNow - s.StartedUtc;
         string time = elapsed.ToString(elapsed.TotalHours >= 1 ? @"h\:mm\:ss" : @"mm\:ss");
@@ -466,21 +466,20 @@ internal sealed class TrayApp : ApplicationContext
         var w = s.Wgc;
         double secs = Math.Max(0.001, elapsed.TotalSeconds);
 
-        string primary = w != null
-            ? $"{time}   {w.FramesWritten / secs:0} fps   {size}"
-            : $"{time}   {size}";
-
-        long dropped = w?.FramesDropped ?? 0;
-        if (dropped > 0) primary += $"   {dropped} dropped";
-
-        // Bottom row: the things you check once, or only when the top row looks wrong. The
-        // resolution is the only visible confirmation that capture.scale and the window
-        // selection produced the frame size you meant.
+        // One line, ordered by how often you look at it: what is running, what it is capturing,
+        // how long, how well, how big, what it costs. The resolution is the only visible
+        // confirmation that capture.scale and the window selection gave the frame size meant.
         string res = $"{s.Target.Local.Width}x{s.Target.Local.Height}";
         string cpu = SampleCpuPercent(s) is var p && p >= 0 ? $"cpu {p:0}%" : "cpu --";
-        string secondary = $"{s.ProfileName}  {res}  {cpu}";
 
-        return new HudState(primary, secondary, dropped > 0);
+        string text = w != null
+            ? $"{s.ProfileName}  {res}  {time}  {w.FramesWritten / secs:0} fps  {size}  {cpu}"
+            : $"{s.ProfileName}  {res}  {time}  {size}  {cpu}";
+
+        long dropped = w?.FramesDropped ?? 0;
+        if (dropped > 0) text += $"  {dropped} DROPPED";
+
+        return new HudState(text, dropped > 0);
     }
 
     /// <summary>
