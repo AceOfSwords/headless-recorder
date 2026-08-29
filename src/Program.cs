@@ -67,7 +67,6 @@ internal static class Program
         }
 
         bool firstRun = EnsureConfig(cfgPath);
-        ApplicationConfiguration.Initialize();
 
         // Asked once, on the run that created the config, and only in tray mode: the CLI modes
         // are scripted and must never block on a dialog. Everything else about this app is
@@ -75,7 +74,8 @@ internal static class Program
         // than one question at install time.
         if (firstRun) AskWhereToSaveRecordings(cfgPath);
 
-        Application.Run(new TrayApp(cfgPath));
+        using var app = new TrayApp(cfgPath);
+        UiLoop.Run();
         return 0;
     }
 
@@ -105,29 +105,23 @@ internal static class Program
             var cfg = Config.Load(cfgPath, out _);
             var current = Environment.ExpandEnvironmentVariables(cfg.Output.Directory);
 
-            using var dlg = new FolderBrowserDialog
-            {
-                Description = "Where should recordings be saved?" + Environment.NewLine +
-                              Environment.NewLine +
-                              "This is asked once. Change it any time under output.directory " +
-                              "in recorder.yaml, or from the tray menu's Edit config.",
-                UseDescriptionForTitle = true,
-                SelectedPath = Directory.Exists(current)
+            var chosen = FolderPicker.Pick(
+                "Where should recordings be saved?  (asked once - change it later under " +
+                "output.directory in recorder.yaml, or from the tray menu)",
+                Directory.Exists(current)
                     ? current
-                    : Environment.GetFolderPath(Environment.SpecialFolder.MyVideos),
-                ShowNewFolderButton = true,
-            };
+                    : Environment.GetFolderPath(Environment.SpecialFolder.MyVideos));
 
-            if (dlg.ShowDialog() != DialogResult.OK || string.IsNullOrWhiteSpace(dlg.SelectedPath))
+            if (string.IsNullOrWhiteSpace(chosen))
             {
                 Log.Write($"first run: kept the default recordings folder ({current})");
                 return;
             }
 
-            if (Config.TrySetOutputDirectoryInFile(cfgPath, dlg.SelectedPath, out var err))
+            if (Config.TrySetOutputDirectoryInFile(cfgPath, chosen, out var err))
             {
-                try { Directory.CreateDirectory(dlg.SelectedPath); } catch { }
-                Log.Write("first run: recordings folder set to " + dlg.SelectedPath);
+                try { Directory.CreateDirectory(chosen); } catch { }
+                Log.Write("first run: recordings folder set to " + chosen);
             }
             else
             {
@@ -350,11 +344,11 @@ internal static class Program
         while (DateTime.UtcNow < deadline)
         {
             if (session.Proc.HasExited) break;
-            Application.DoEvents();   // the HUD is a window; it needs a pumped message loop
+            UiLoop.DoEvents();   // the HUD is a window; it needs a pumped message loop
             Thread.Sleep(50);
         }
 
-        try { hud?.Close(); hud?.Dispose(); } catch { }
+        try { hud?.Dispose(); } catch { }
 
         if (session.Proc.HasExited)
         {

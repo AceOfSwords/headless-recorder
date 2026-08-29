@@ -1,0 +1,23 @@
+<!--
+  What the trimmer must not touch.
+
+  Two things in this app are invisible to static analysis, and both broke the first trimmed
+  build in ways that still compiled and still started:
+
+  1. COM interop. Every ComImport interface here - IDXGIFactory in Monitors, the WGC and
+     D3D11 interfaces in Wgc, IFileDialog in FolderPicker - is called through a vtable the
+     trimmer cannot see. It removed the unused-looking members, the vtable layout shifted,
+     and display enumeration silently fell back to "dxgi unavailable".
+
+  2. YamlDotNet deserialises by reflecting over the Config property setters. Trimmed, it
+     parsed the file and produced an object with nothing in it: "no profiles defined" on a
+     config with three profiles.
+
+  Preserving the whole recorder assembly is deliberate rather than lazy. It is 0.16 MB, so
+  rooting all of it costs essentially nothing, and it removes a class of failure that is
+  silent at build time and only shows up as wrong behaviour at runtime.
+-->
+<linker>
+  <assembly fullname="recorder" preserve="all" />
+  <assembly fullname="YamlDotNet" preserve="all" />
+</linker>

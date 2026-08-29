@@ -174,62 +174,6 @@ finalize_overrides:
 # =======================================================================================
 profiles:
 
-  # DEFAULT. HEVC, visually transparent, roughly half the size of the old h264 cqp18.
-  # VMAF 97.6 at 61.4 MB/30s on the reference.
-  quality: >-
-    -f dshow -i audio=virtual-audio-capturer
-    -f lavfi
-    -i ddagrab=output_idx={monitor}:framerate={fps}:video_size={w}x{h}:offset_x={x}:offset_y={y}:draw_mouse=1:dup_frames=0
-    -vf hwdownload,format=bgra,setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=pc
-    -c:v hevc_amf -usage transcoding -quality quality -rc cqp -qp_i 22 -qp_p 22 -bf 0 -g 120
-    -fps_mode vfr
-    -c:a aac -b:a 192k
-
-  # Everyday recording. VMAF 96.7 at 44.7 MB/30s: -57% versus the old default for a
-  # difference you will not see outside a still-frame comparison.
-  balanced: >-
-    -f dshow -i audio=virtual-audio-capturer
-    -f lavfi
-    -i ddagrab=output_idx={monitor}:framerate={fps}:video_size={w}x{h}:offset_x={x}:offset_y={y}:draw_mouse=1:dup_frames=0
-    -vf hwdownload,format=bgra,setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=pc
-    -c:v hevc_amf -usage transcoding -quality quality -rc cqp -qp_i 24 -qp_p 24 -bf 0 -g 120
-    -fps_mode vfr
-    -c:a aac -b:a 192k
-
-  # Sharing and uploads. VMAF 92.0 at 23.2 MB/30s, -78% versus the old default.
-  small: >-
-    -f dshow -i audio=virtual-audio-capturer
-    -f lavfi
-    -i ddagrab=output_idx={monitor}:framerate={fps}:video_size={w}x{h}:offset_x={x}:offset_y={y}:draw_mouse=1:dup_frames=0
-    -vf hwdownload,format=bgra,setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv
-    -c:v hevc_amf -usage transcoding -quality quality -rc cqp -qp_i 28 -qp_p 28 -bf 0 -g 120
-    -fps_mode vfr
-    -c:a aac -b:a 128k
-
-  # Smallest files at a given quality, by a wide margin: VMAF 96.9 at 32.1 MB/30s.
-  # Costs ~4.7 of your 8 cores at 1080p, so scale accordingly: about 11 cores would be
-  # needed for full 3440x1440, which you do not have. Use it for regions up to ~1080p
-  # while running something CPU-light. Check the log for dropped frames after a long one.
-  archive: >-
-    -f dshow -i audio=virtual-audio-capturer
-    -f lavfi
-    -i ddagrab=output_idx={monitor}:framerate={fps}:video_size={w}x{h}:offset_x={x}:offset_y={y}:draw_mouse=1:dup_frames=0
-    -vf hwdownload,format=bgra,setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=pc,format=yuv420p
-    -c:v libx264 -preset medium -crf 20 -g 120
-    -fps_mode vfr
-    -c:a aac -b:a 192k
-
-  # H.264 fallback for anything that chokes on HEVC. cqp22 rather than the old cqp18,
-  # which is -39% for -0.95 VMAF.
-  h264: >-
-    -f dshow -i audio=virtual-audio-capturer
-    -f lavfi
-    -i ddagrab=output_idx={monitor}:framerate={fps}:video_size={w}x{h}:offset_x={x}:offset_y={y}:draw_mouse=1:dup_frames=0
-    -vf hwdownload,format=bgra,setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=pc
-    -c:v h264_amf -usage transcoding -quality quality -rc cqp -qp_i 22 -qp_p 22 -bf 0 -g 120
-    -fps_mode vfr
-    -c:a aac -b:a 192k
-
   # ---------------------------------------------------------------------------------------
   # WGC PROFILES. Set  profile: wgc  above to use this path.
   #
@@ -254,7 +198,9 @@ profiles:
   #
   # TIMESTAMPS: -use_wallclock_as_timestamps 1 makes ffmpeg date each frame by when it actually
   # arrived, which is what keeps motion honest when delivery is below the cap. If an editor
-  # dislikes variable frame rate, or playback timing looks wrong, use wgc_cfr below instead.
+  # dislikes variable frame rate, or playback timing looks wrong, set  -fps_mode cfr  in a
+  # copy of the profile - but only if delivery actually holds at capture.fps, or the video
+  # plays back fast.
   # ---------------------------------------------------------------------------------------
 
   # HEVC cqp26. MEASURED on 15s of Path of Exile 2 at 3440x1440x60 - see the table in the
@@ -270,16 +216,6 @@ profiles:
     -fps_mode vfr
     -c:a aac -b:a 192k -shortest
 
-  # Constant frame rate variant. Only use this if delivery actually holds at capture.fps:
-  # every frame is assumed to be {fps} apart, so if fewer arrive the video plays back fast.
-  wgc_cfr: >-
-    -f dshow -i audio=virtual-audio-capturer
-    -f rawvideo -pixel_format {pixfmt} -video_size {w}x{h} -framerate {fps} -i -
-    -vf setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=pc
-    -c:v hevc_amf -usage transcoding -quality quality -rc cqp -qp_i 26 -qp_p 26 -bf 0 -g 120
-    -fps_mode cfr
-    -c:a aac -b:a 192k -shortest
-
   # Same path, cqp30: about 78 MB per 30s at 3440x1440, VMAF 88.9. Visibly softer in heavy
   # motion. For long sessions where the file size matters more than the detail.
   wgc_small: >-
@@ -291,10 +227,26 @@ profiles:
     -fps_mode vfr
     -c:a aac -b:a 192k -shortest
 
-  # No audio track at all.
-  silent: >-
+  # ---------------------------------------------------------------------------------------
+  # DDAGRAB FALLBACK. Two reasons this still exists.
+  #
+  # 1. It is the only capture path that works below Windows 10 2004 (19041), the build that
+  #    introduced the free-threaded frame pool Windows.Graphics.Capture needs here.
+  # 2. It is the control experiment. ffmpeg captures entirely by itself, so none of this
+  #    app's capture code is involved. If footage is wrong under wgc and right under this,
+  #    the bug is ours; wrong under both means the encoder or the driver.
+  #
+  # Encoder settings are deliberately IDENTICAL to wgc above, so capture method is the only
+  # variable when comparing. Expect it to drop frames once a game has the GPU pinned - that
+  # is the behaviour the WGC path was built to fix, not a misconfiguration here.
+  #
+  # dup_frames=0 matters: ddagrab's default MANUFACTURES frames to hit the target rate.
+  # ---------------------------------------------------------------------------------------
+  ddagrab_fallback: >-
+    -f dshow -i audio=virtual-audio-capturer
     -f lavfi
     -i ddagrab=output_idx={monitor}:framerate={fps}:video_size={w}x{h}:offset_x={x}:offset_y={y}:draw_mouse=1:dup_frames=0
     -vf hwdownload,format=bgra,setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=pc
-    -c:v hevc_amf -usage transcoding -quality quality -rc cqp -qp_i 22 -qp_p 22 -bf 0 -g 120
+    -c:v hevc_amf -usage transcoding -quality quality -rc cqp -qp_i 26 -qp_p 26 -bf 0 -g 120
     -fps_mode vfr
+    -c:a aac -b:a 192k

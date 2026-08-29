@@ -1,11 +1,9 @@
 using System.Diagnostics;
-using System.Drawing.Drawing2D;
-using System.Drawing.Imaging;
 using System.Text.RegularExpressions;
 
 namespace Recorder;
 
-internal sealed partial class TrayApp : ApplicationContext
+internal sealed partial class TrayApp : IDisposable
 {
     /// <summary>Collapses runs of separators left behind by an empty {window}.</summary>
     [GeneratedRegex(@"[_\-\s]{2,}")]
@@ -16,12 +14,10 @@ internal sealed partial class TrayApp : ApplicationContext
     private const int HotkeyId = 1;
 
     private readonly string _cfgPath;
-    private readonly MessageForm _msg;
-    private readonly NotifyIcon _tray;
-    private readonly System.Windows.Forms.Timer _tick = new() { Interval = 1000 };
-    private readonly Icon _idleIcon;
-    private readonly Icon _recIcon;
-    private readonly List<IntPtr> _iconHandles = new();
+    private readonly MessageWindow _msg;
+    private readonly TrayIcon _tray;
+    private readonly IntPtr _idleIcon;
+    private readonly IntPtr _recIcon;
 
     private FileSystemWatcher? _watcher;
     private Config _cfg;
@@ -43,27 +39,22 @@ internal sealed partial class TrayApp : ApplicationContext
     {
         _cfgPath = cfgPath;
 
-        _msg = new MessageForm();
+        _msg = new MessageWindow();
         _msg.HotkeyPressed += _ => OnHotkey();
+        _msg.Message += OnTrayMessage;
 
         _cfg = Config.Load(_cfgPath, out _cfgError);
 
-        _idleIcon = MakeIcon(Color.FromArgb(155, 155, 155), solid: false);
-        _recIcon = MakeIcon(Color.FromArgb(225, 60, 55), solid: true);
+        _idleIcon = Icons.MakeCircle(155, 155, 155, solid: false);
+        _recIcon = Icons.MakeCircle(225, 60, 55, solid: true);
 
-        _tray = new NotifyIcon
-        {
-            Icon = _idleIcon,
-            Visible = true,
-            Text = "recorder - idle",
-            ContextMenuStrip = BuildMenu(),
-        };
+        _tray = new TrayIcon(_msg.Handle, _idleIcon, "recorder - idle");
 
         RegisterHotkeyFromConfig();
         SetupWatcher();
 
-        _tick.Tick += (_, _) => { UpdateTooltip(); EnforceRecordingLimits(); };
-        _tick.Start();
+        _msg.Tick += () => { UpdateTooltip(); EnforceRecordingLimits(); };
+        _msg.StartTick(1000);
 
         if (_cfgError != null)
         {
@@ -76,84 +67,60 @@ internal sealed partial class TrayApp : ApplicationContext
 
     // ---------- tray plumbing ----------
 
-    private Icon MakeIcon(Color color, bool solid)
+    /// <summary>
+    /// The tray icon reports clicks as plain mouse messages on the owner window, so the menu is
+    /// built fresh on every right-click rather than being a live object we mutate. That is
+    /// simpler than it sounds and it fixes a real problem for free: the config is hot-reloaded,
+    /// so the profile list can change between one right-click and the next.
+    /// </summary>
+    private void OnTrayMessage(uint msg, IntPtr w, IntPtr l)
     {
-        using var bmp = new Bitmap(32, 32, PixelFormat.Format32bppArgb);
-        using (var g = Graphics.FromImage(bmp))
-        {
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.Clear(Color.Transparent);
-            var r = new Rectangle(5, 5, 21, 21);
-            if (solid)
-            {
-                using var b = new SolidBrush(color);
-                g.FillEllipse(b, r);
-            }
-            using var p = new Pen(color, 3.5f);
-            g.DrawEllipse(p, r);
-        }
-        IntPtr h = bmp.GetHicon();
-        _iconHandles.Add(h);
-        return Icon.FromHandle(h);
+        if (msg != TrayIcon.CallbackMessage) return;
+
+        // Either button opens the menu. Left-click deliberately does NOT start a capture: a
+        // stray click on a tray icon should never begin recording your screen.
+        uint mouse = (uint)(l.ToInt64() & 0xFFFF);
+        if (mouse is Native.WM_RBUTTONUP or Native.WM_LBUTTONUP) ShowMenu();
     }
 
-    private ContextMenuStrip BuildMenu()
+    private void ShowMenu()
     {
-        var m = new ContextMenuStrip();
+        using var menu = new MenuBuilder();
 
         // Grouped by what you are doing, most frequent first: record, then look at what you
         // recorded, then change how it records, then the app itself.
-        m.Items.Add("Capture / stop", null, (_, _) => OnHotkey());
-        m.Items.Add(new ToolStripSeparator());
+        menu.Item(_state == State.Recording ? "Stop recording" : "Capture",
+                  OnHotkey, enabled: _state is State.Idle or State.Recording);
+        menu.Separator();
 
-        m.Items.Add("Open recordings folder", null, (_, _) => OpenOutputFolder());
-        m.Items.Add(new ToolStripSeparator());
+        menu.Item("Open recordings folder", OpenOutputFolder);
+        menu.Separator();
 
-        var profiles = new ToolStripMenuItem("Profile");
-        m.Items.Add(profiles);
-        var folder = new ToolStripMenuItem("Recordings folder...", null, (_, _) => ChangeOutputFolder());
-        m.Items.Add(folder);
-        m.Items.Add("Edit config file", null, (_, _) => ShellOpen(_cfgPath));
-        m.Items.Add("Reload config", null, (_, _) => ReloadConfig());
-        m.Items.Add(new ToolStripSeparator());
-
-        var startup = new ToolStripMenuItem("Start with Windows", null, (_, _) => ToggleStartup());
-        m.Items.Add(startup);
-        m.Items.Add("Show log", null, (_, _) => ShellOpen(Log.FilePath));
-        m.Items.Add(new ToolStripSeparator());
-        m.Items.Add("Quit", null, (_, _) => Quit());
-
-        m.Opening += (_, _) =>
+        var profiles = menu.Submenu($"Profile: {_cfg.Profile}");
+        foreach (var name in _cfg.Profiles.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase))
         {
-            m.Items[0].Text = _state == State.Recording ? "Stop recording" : "Capture";
-            m.Items[0].Enabled = _state is State.Idle or State.Recording;
+            var backend = _cfg.BackendFor(name).ToString().ToLowerInvariant();
+            profiles.Item($"{name}  ({backend})", () => SwitchProfile(name),
+                          // Switching mid-recording would apply to the NEXT recording anyway,
+                          // which reads as a no-op and invites a second click. Say no instead.
+                          enabled: _state == State.Idle,
+                          isChecked: string.Equals(name, _cfg.Profile, StringComparison.Ordinal));
+        }
 
-            // Rebuilt each time it opens: the config is hot-reloaded, so the profile list can
-            // change under us between one right-click and the next.
-            profiles.DropDownItems.Clear();
-            foreach (var name in _cfg.Profiles.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase))
-            {
-                var backend = _cfg.BackendFor(name).ToString().ToLowerInvariant();
-                var item = new ToolStripMenuItem($"{name}  ({backend})", null,
-                                                 (_, _) => SwitchProfile(name))
-                {
-                    Checked = string.Equals(name, _cfg.Profile, StringComparison.Ordinal),
-                    // Switching mid-recording would apply to the NEXT recording anyway, which
-                    // reads as a no-op and invites a second click. Say no instead.
-                    Enabled = _state == State.Idle,
-                };
-                profiles.DropDownItems.Add(item);
-            }
-            profiles.Text = $"Profile: {_cfg.Profile}";
+        // The path is what you actually want to see here, not the word "folder".
+        var dir = Environment.ExpandEnvironmentVariables(_cfg.Output.Directory);
+        menu.Item("Recordings folder: " + Shorten(dir, 44), ChangeOutputFolder,
+                  enabled: _state == State.Idle);
+        menu.Item("Edit config file", () => ShellOpen(_cfgPath));
+        menu.Item("Reload config", ReloadConfig);
+        menu.Separator();
 
-            // The path is what you actually want to see here, not the word "folder".
-            var dir = Environment.ExpandEnvironmentVariables(_cfg.Output.Directory);
-            folder.Text = "Recordings folder: " + Shorten(dir, 44);
-            folder.Enabled = _state == State.Idle;
+        menu.Item("Start with Windows", ToggleStartup, isChecked: Startup.IsEnabled());
+        menu.Item("Show log", () => ShellOpen(Log.FilePath));
+        menu.Separator();
+        menu.Item("Quit", Quit);
 
-            startup.Checked = Startup.IsEnabled();
-        };
-        return m;
+        menu.Show(_msg.Handle);
     }
 
     /// <summary>
@@ -195,22 +162,18 @@ internal sealed partial class TrayApp : ApplicationContext
         try
         {
             var current = Environment.ExpandEnvironmentVariables(_cfg.Output.Directory);
-            using var dlg = new FolderBrowserDialog
-            {
-                Description = "Where should recordings be saved?",
-                UseDescriptionForTitle = true,
-                SelectedPath = Directory.Exists(current)
+            var chosen = FolderPicker.Pick(
+                "Where should recordings be saved?",
+                Directory.Exists(current)
                     ? current
                     : Environment.GetFolderPath(Environment.SpecialFolder.MyVideos),
-                ShowNewFolderButton = true,
-            };
-            if (dlg.ShowDialog() != DialogResult.OK || string.IsNullOrWhiteSpace(dlg.SelectedPath))
-                return;
+                _msg.Handle);
+            if (string.IsNullOrWhiteSpace(chosen)) return;
 
-            if (Config.TrySetOutputDirectoryInFile(_cfgPath, dlg.SelectedPath, out var err))
+            if (Config.TrySetOutputDirectoryInFile(_cfgPath, chosen, out var err))
             {
-                try { Directory.CreateDirectory(dlg.SelectedPath); } catch { }
-                Log.Write("recordings folder set to " + dlg.SelectedPath);
+                try { Directory.CreateDirectory(chosen); } catch { }
+                Log.Write("recordings folder set to " + chosen);
             }
             else
             {
@@ -254,12 +217,12 @@ internal sealed partial class TrayApp : ApplicationContext
             _ => _cfgError != null ? "recorder - CONFIG ERROR" : "recorder - idle",
         };
         if (text.Length > 63) text = text[..63];
-        _tray.Text = text;
+        _tray.SetTip(text);
     }
 
     private void Notify(string title, string message)
     {
-        try { _tray.ShowBalloonTip(6000, title, message, ToolTipIcon.Warning); } catch { }
+        try { _tray.Balloon(title, message); } catch { }
     }
 
     private static void ShellOpen(string path)
@@ -344,7 +307,7 @@ internal sealed partial class TrayApp : ApplicationContext
         {
             var windows = WindowList.Snapshot();
             using var overlay = new SelectorOverlay(_cfg, windows);
-            overlay.ShowDialog();
+            overlay.ShowModal();
 
             if (overlay.Result.Cancelled)
             {
@@ -422,12 +385,11 @@ internal sealed partial class TrayApp : ApplicationContext
                 _session.Wgc.TargetClosed += () =>
                 {
                     if (_msg.IsDisposed) return;
-                    try { _msg.BeginInvoke(new Action(() => AutoStop("the captured window closed"))); }
-                    catch { }
+                    _msg.Post(() => AutoStop("the captured window closed"));
                 };
 
             _state = State.Recording;
-            _tray.Icon = _recIcon;
+            _tray.SetIcon(_recIcon);
             Sounds.Start();
 
             var session = _session;
@@ -454,7 +416,7 @@ internal sealed partial class TrayApp : ApplicationContext
     private void OnFfmpegExited()
     {
         if (_msg.IsDisposed) return;
-        try { _msg.BeginInvoke(new Action(HandleUnexpectedExit)); } catch { }
+        _msg.Post(HandleUnexpectedExit);
     }
 
     /// <summary>
@@ -468,7 +430,7 @@ internal sealed partial class TrayApp : ApplicationContext
         var s = _session;
         _session = null;
         _state = State.Idle;
-        _tray.Icon = _idleIcon;
+        _tray.SetIcon(_idleIcon);
         Sounds.Error();
 
         if (s != null)
@@ -500,7 +462,7 @@ internal sealed partial class TrayApp : ApplicationContext
         var h = _hud;
         _hud = null;
         if (h == null) return;
-        try { h.Close(); h.Dispose(); } catch { }
+        try { h.Dispose(); } catch { }
     }
 
     /// <summary>
@@ -648,7 +610,7 @@ internal sealed partial class TrayApp : ApplicationContext
 
         _session = null;
         _state = State.Stopping;
-        _tray.Icon = _idleIcon;
+        _tray.SetIcon(_idleIcon);
         CloseHud();
         UpdateTooltip();
 
@@ -686,11 +648,7 @@ internal sealed partial class TrayApp : ApplicationContext
 
             ReportRealFrameRate(cfg, s, finalPath);
 
-            try
-            {
-                _msg.BeginInvoke(new Action(() => FinishStop(graceful, remuxOk, finalPath, log)));
-            }
-            catch { }
+            _msg.Post(() => FinishStop(graceful, remuxOk, finalPath, log));
         });
     }
 
@@ -718,7 +676,7 @@ internal sealed partial class TrayApp : ApplicationContext
     private void FinishStop(bool graceful, bool remuxOk, string finalPath, string log)
     {
         _state = State.Idle;
-        _tray.Icon = _idleIcon;
+        _tray.SetIcon(_idleIcon);
         _lastOutput = finalPath;
 
         if (!graceful)
@@ -799,7 +757,7 @@ internal sealed partial class TrayApp : ApplicationContext
         _lastCfgEvent = now;
 
         if (_msg.IsDisposed) return;
-        try { _msg.BeginInvoke(new Action(ReloadConfig)); } catch { }
+        _msg.Post(ReloadConfig);
     }
 
     private void ReloadConfig()
@@ -841,34 +799,30 @@ internal sealed partial class TrayApp : ApplicationContext
             catch (Exception ex) { ok = false; log = ex.Message; }
 
             if (_msg.IsDisposed) return;
-            try
+            _msg.Post(() =>
             {
-                _msg.BeginInvoke(new Action(() =>
+                if (ok)
                 {
-                    if (ok)
+                    _lastGoodCfg = candidate;
+                    _cfgError = null;
+                    if (chirpOnSuccess) Sounds.ConfigOk();
+                }
+                else
+                {
+                    Log.Write($"profile '{candidate.Profile}' failed validation:" +
+                              Environment.NewLine + log);
+                    _cfgError = $"profile '{candidate.Profile}' failed validation";
+                    if (previous != null && !ReferenceEquals(previous, _cfg))
                     {
-                        _lastGoodCfg = candidate;
+                        _cfg = previous;
                         _cfgError = null;
-                        if (chirpOnSuccess) Sounds.ConfigOk();
+                        Log.Write("reverted to the last working config");
+                        RegisterHotkeyFromConfig();
                     }
-                    else
-                    {
-                        Log.Write($"profile '{candidate.Profile}' failed validation:" +
-                                  Environment.NewLine + log);
-                        _cfgError = $"profile '{candidate.Profile}' failed validation";
-                        if (previous != null && !ReferenceEquals(previous, _cfg))
-                        {
-                            _cfg = previous;
-                            _cfgError = null;
-                            Log.Write("reverted to the last working config");
-                            RegisterHotkeyFromConfig();
-                        }
-                        Sounds.Error();
-                    }
-                    UpdateTooltip();
-                }));
-            }
-            catch { }
+                    Sounds.Error();
+                }
+                UpdateTooltip();
+            });
         });
     }
 
@@ -898,32 +852,26 @@ internal sealed partial class TrayApp : ApplicationContext
                 Log.Write("saved " + candidate);
             }
         }
-        ExitThread();
+        UiLoop.Quit();
     }
 
-    protected override void Dispose(bool disposing)
+    public void Dispose()
     {
-        if (disposing)
+        try
         {
-            try
-            {
-                if (_registeredHotkey.Length > 0) Win32.UnregisterHotKey(_msg.Handle, HotkeyId);
-            }
-            catch { }
-
-            CloseHud();
-            _tick.Stop();
-            _tick.Dispose();
-            _watcher?.Dispose();
-            _tray.Visible = false;
-            _tray.Dispose();
-            _msg.Dispose();
-
-            foreach (var h in _iconHandles)
-            {
-                try { Win32.DestroyIcon(h); } catch { }
-            }
+            if (_registeredHotkey.Length > 0) Win32.UnregisterHotKey(_msg.Handle, HotkeyId);
         }
-        base.Dispose(disposing);
+        catch { }
+
+        CloseHud();
+        _watcher?.Dispose();
+        _tray.Dispose();
+        _msg.Dispose();
+
+        // The icons outlive the tray item they were handed to, so they are ours to destroy.
+        foreach (var h in new[] { _idleIcon, _recIcon })
+        {
+            if (h != IntPtr.Zero) { try { Win32.DestroyIcon(h); } catch { } }
+        }
     }
 }

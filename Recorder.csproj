@@ -10,7 +10,6 @@
          2004 (19041), the build that introduced CreateFreeThreaded. Anything newer than the
          minimum is reached behind an ApiInformation check at runtime. -->
     <SupportedOSPlatformVersion>10.0.19041.0</SupportedOSPlatformVersion>
-    <UseWindowsForms>true</UseWindowsForms>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <AssemblyName>recorder</AssemblyName>
     <RootNamespace>Recorder</RootNamespace>
@@ -24,17 +23,44 @@
     <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
     <DebugType>embedded</DebugType>
+    <!-- TRIMMING. This is what took the published exe from 56 MB to under 12: the linker drops
+         the ~40 MB of BCL this app never touches. It only became possible once Windows Forms
+         was gone - the SDK hard-errors with NETSDK1175 while WinForms is referenced.
+         ILLink.Descriptors.xml lists what must survive; read it before changing anything here.
+
+         UseSystemResourceKeys is deliberately NOT set. It would strip exception message text,
+         and almost every diagnostic in this app is a log line built from ex.Message. -->
+    <PublishTrimmed>true</PublishTrimmed>
+    <TrimMode>full</TrimMode>
+    <DebuggerSupport>false</DebuggerSupport>
+    <EventSourceSupport>false</EventSourceSupport>
+    <MetadataUpdaterSupport>false</MetadataUpdaterSupport>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <!-- DPI awareness is declared in app.manifest on purpose: it applies at process init,
          before any window exists. SetHighDpiMode would run too late to be reliable. -->
-    <NoWarn>$(NoWarn);WFO0003</NoWarn>
+    <!-- IL2026/IL2104: built-in COM interop and the WinRT projection are not formally
+         trim-annotated, and YamlDotNet deserialises by reflection. All three are handled by
+         ILLink.Descriptors.xml and, more to the point, VERIFIED: the check mode prints
+         'via dxgi' and the profile list only if the COM vtables and the YAML reflection both
+         worked, and a monitor recording exercises the WGC projection end to end. Re-run both
+         after any change to trimming settings or to those packages. -->
+    <NoWarn>$(NoWarn);WFO0003;IL2026;IL2104</NoWarn>
     <!-- Nothing was telling us about any of this before; the analyzers are the point, not the
          individual fixes they prompted. -->
+    <!-- Trimming turns built-in COM interop OFF by default, which makes every ComImport
+         interface in this app fail to load with a bare TypeLoadException - DXGI display
+         enumeration, WGC capture and the folder dialog all go at once, and all of them are
+         wrapped in catch blocks, so the app starts and quietly does the wrong thing. -->
+    <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
     <EnableNETAnalyzers>true</EnableNETAnalyzers>
     <AnalysisLevel>latest-recommended</AnalysisLevel>
     <!-- Console output from the CLI check modes must reach an attached console -->
     <DisableWinExeOutputInference>true</DisableWinExeOutputInference>
   </PropertyGroup>
+
+  <ItemGroup>
+    <TrimmerRootDescriptor Include="ILLink.Descriptors.xml" />
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="Vortice.Direct3D11" Version="3.8.3" />

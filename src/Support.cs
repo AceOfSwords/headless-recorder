@@ -116,6 +116,7 @@ internal static class Hotkey
         var canonical = name.ToLowerInvariant() switch
         {
             "esc" => "Escape",
+            "return" => "Enter",
             "del" => "Delete",
             "ins" => "Insert",
             "pgup" => "PageUp",
@@ -126,33 +127,6 @@ internal static class Hotkey
         };
 
         return Enum.TryParse(canonical, true, out key) && key != Keys.None;
-    }
-}
-
-/// <summary>
-/// Invisible window that owns the global hotkey registration and doubles as the UI-thread
-/// marshalling target for background completions.
-/// </summary>
-internal sealed class MessageForm : Form
-{
-    public event Action<int>? HotkeyPressed;
-
-    public MessageForm()
-    {
-        FormBorderStyle = FormBorderStyle.None;
-        ShowInTaskbar = false;
-        StartPosition = FormStartPosition.Manual;
-        Location = new Point(-32000, -32000);
-        ClientSize = new Size(1, 1);
-        _ = Handle;   // force handle creation; RegisterHotKey needs an HWND
-    }
-
-    protected override void SetVisibleCore(bool value) => base.SetVisibleCore(false);
-
-    protected override void WndProc(ref Message m)
-    {
-        if (m.Msg == Win32.WM_HOTKEY) HotkeyPressed?.Invoke((int)m.WParam);
-        base.WndProc(ref m);
     }
 }
 

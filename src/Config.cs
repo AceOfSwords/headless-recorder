@@ -115,7 +115,7 @@ internal sealed class Config
     public CaptureCfg Capture { get; set; } = new();
     public Dictionary<string, string> Hotkeys { get; set; } = new() { ["capture"] = "Ctrl+Shift+F9" };
     public string FfmpegPath { get; set; } = "ffmpeg";
-    public string Profile { get; set; } = "quality";
+    public string Profile { get; set; } = "wgc";
     public string? Finalize { get; set; } = "-i {in} -c copy -movflags +faststart {out}";
 
     /// <summary>

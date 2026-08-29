@@ -93,14 +93,15 @@ fps with heavy jitter regardless of encoder settings — measured directly here,
 capturing Path of Exile 2 at 100+ fps does not produce a 60 fps file. WGC is tied to the
 target window's own presentation instead. It is **not** a graphics hook: nothing is injected,
 so there is no anti-cheat exposure, but it still reads out of VRAM and may still queue behind
-a saturated GPU. Whether it actually wins here is a measurement nobody has taken yet.
+a saturated GPU. Measured here it is decisively better: 47.8 fps with dropped frames under
+load on ddagrab, against 58.8 fps and **zero** dropped on WGC.
 
 Two things to know when testing it:
 
 - On Windows 10 the yellow capture border cannot be turned off (`IsBorderRequired` needs
   Windows 11 22000+), so it may show at the frame edges. The log says when this applies.
-- Timing comes from `-use_wallclock_as_timestamps 1`. If playback speed looks wrong, use the
-  `wgc_cfr` profile, but only if delivery actually holds at `capture.fps`.
+- Timing comes from `-use_wallclock_as_timestamps 1`. If playback speed looks wrong, set
+  `-fps_mode cfr` in a copy of the profile - but only if delivery holds at `capture.fps`.
 - `-shortest` is required on these profiles. EOF on the video pipe does not end the dshow audio
   input, which never ends by itself, so without it ffmpeg keeps encoding after the stop and has
   to be killed.
@@ -121,48 +122,20 @@ claims the *requested* rate whatever arrived, which is what hid this problem for
 
 ### Profiles
 
-Sizes are per 30s of 1080p60 gameplay, from the benchmark in `tools/`. The `wgc` rows are
-per 30s of **3440x1440**60 Path of Exile 2, which is why they are not comparable to the rest.
+Sizes and VMAF are per 30s of **3440x1440**60 Path of Exile 2 - the reference clip used
+throughout this README.
 
 | Profile | Codec | Size | VMAF | Cost |
 |---|---|---|---|---|
-| `quality` *(default)* | HEVC cqp22 | 61.4 MB | 97.6 | GPU, ~25% core |
-| `balanced` | HEVC cqp24 | 44.7 MB | 96.7 | GPU, ~25% core |
-| `small` | HEVC cqp28 | 23.2 MB | 92.0 | GPU, ~25% core |
-| `archive` | x264 medium crf20 | 32.1 MB | 96.9 | **~4.7 CPU cores** |
-| `h264` | H.264 cqp22 | 64.5 MB | 97.1 | GPU |
-| `silent` | HEVC cqp22, no audio | — | — | GPU |
-| `wgc` | HEVC cqp26 via WGC | 138 MB | 96.4 | GPU + a pipe |
-| `wgc_cfr` | as `wgc`, constant rate | 138 MB | 96.4 | GPU + a pipe |
+| `wgc` *(default)* | HEVC cqp26 via WGC | 138 MB | 96.4 | GPU + a pipe |
 | `wgc_small` | HEVC cqp30 via WGC | 78 MB | 88.9 | GPU + a pipe |
-| `wgc_viz` | as `wgc`, burned-in audio meter | ~as `wgc` | as `wgc` | GPU + one CPU pass |
+| `ddagrab_fallback` | HEVC cqp26 via ddagrab | - | - | GPU; drops frames under load |
 
-`archive` gives the smallest file at a given quality by a wide margin, but ~4.7 of 8 cores
-at 1080p means roughly 11 cores would be needed for full 3440×1440. Use it for regions up
-to ~1080p, and check the log for dropped frames afterwards.
-
-### Burned-in data
-
-`wgc_viz` draws a live stereo volume meter into the bottom-right of the picture. It is the same
-capture and encoder as `wgc`; the only difference is a `-filter_complex` in the profile, so it
-is a config change rather than a code path. The pixels are **in the file** and no edit gets the
-original back, which is why it is a separate profile and not a default.
-
-Two things were measured rather than assumed:
-
-- **A meter, not a waveform.** On a quiet source (-45 dBFS, roughly what desktop audio idles
-  at) `showwaves` draws a 1px line that is invisible at that level and is then largely destroyed
-  by 4:2:0 subsampling and the encoder. `showvolume` stays legible down to -45 dB and scales
-  monotonically with level. Boosting the visualiser branch is possible - it is a separate branch
-  and would not touch the recorded audio - but `showvolume` needs no boost to read.
-- **`colorkey`, not `yuva420p`.** `showvolume` renders on opaque black. Keying that black out is
-  what makes only the bars composite; converting the overlay to `yuva420p` instead - the obvious
-  approach - silently produces nothing at all, with no error.
-
-Cost: the base frame has to leave nv12 for `overlay`, which is one full-frame CPU pass. At
-3440x1440x60 the overlay measured within noise of no overlay, and a live capture ran at 64.0 fps
-with **0 dropped frames**. Verified in the output file, not just in the filtergraph: 322 lit
-pixels inside the meter rectangle.
+`ddagrab_fallback` is not a quality choice. It exists because Desktop Duplication is the only
+capture path available below Windows 10 2004 (19041), and because it is the control experiment:
+ffmpeg captures by itself there, so none of this app's capture code is involved. Footage wrong
+under `wgc` and right under the fallback means the bug is ours. Its encoder settings are
+identical to `wgc` on purpose, so capture method is the only variable.
 
 ### On-screen readout
 
@@ -207,6 +180,29 @@ the argv plus stderr tail in `%LOCALAPPDATA%\recorder\recorder.log`.
 
 Audio is system audio only, via the `virtual-audio-capturer` dshow device. Microphones are
 deliberately out of scope.
+
+There is no UI framework. The tray icon, menu, HUD and selector overlay are plain Win32 -
+`Shell_NotifyIcon`, `TrackPopupMenuEx`, a registered window class with a managed WndProc, and
+GDI for the drawing. That began as a size decision and stayed for a better reason: Windows
+Forms makes an app untrimmable (`NETSDK1175`), so dropping it is worth far more than the ~24 MB
+WinForms itself cost. Measured:
+
+| | payload | published exe |
+|---|---|---|
+| WinForms, untrimmed | 209.8 MB, 223 files | 56.1 MB |
+| Win32, trimmed | 21.1 MB, 51 files | **11.35 MB** |
+
+The striking part is what the linker did to `Microsoft.Windows.SDK.NET` - the projection of the
+entire Windows SDK, pulled in for about six WGC types. It went from **24.88 MB to 0.13 MB**.
+Hand-writing the WGC interop, or moving it into a C++ shim, would have bought roughly nothing
+once trimming was on; the linker does that job.
+
+What remains is mostly not trimmable at all. The largest items are native: `coreclr.dll`
+(4.4 MB), `clrjit.dll` (2.0 MB), the two GC flavours, and ~4.6 MB of debugger and crash-dump
+support (`mscordaccore`, `mscordbi`, `DiaSymReader`). `System.Private.CoreLib` is down from
+15.28 MB to 2.47 MB, and this app's own code is 0.14 MB. Getting materially below ~11 MB means
+NativeAOT, which is blocked by the built-in COM interop this app relies on throughout - that
+would need every `ComImport` interface converted to source-generated COM first.
 
 ## Things established by measurement, not assumption
 
@@ -309,10 +305,28 @@ MIT - see [LICENSE](LICENSE).
 
 ```
 dotnet build                     # debug
-dotnet publish -c Release        # single self-contained exe, ~49 MB
+dotnet publish -c Release        # single self-contained, trimmed exe, ~11 MB
 ```
 
-Requires the .NET 10 SDK. Only `recorder.exe` needs copying - it writes its own config.
+Requires the .NET 10 SDK. Only `recorder.exe` needs copying - it writes its own config, and
+nothing needs installing on the target machine, not even a .NET runtime.
+
+The publish is trimmed, and trimming here is not free of consequences. Two things in this app
+are invisible to the linker - the COM interop (DXGI, WGC, the folder dialog) and YamlDotNet's
+reflection over the config classes - and both were silently broken by the first trimmed build
+in ways that still compiled and still started. `ILLink.Descriptors.xml` is what roots them;
+read it before changing any trimming setting.
+
+**After touching trimming, or updating YamlDotNet, Vortice or the Windows SDK projection, run
+both of these.** They are the actual regression test:
+
+```
+recorder --check                 # prints "via dxgi" and the profile list only if COM
+                                 # interop and the YAML reflection both survived
+recorder --record-monitor 0 --seconds 6
+                                 # exercises WGC, the GPU NV12 converter, the HUD,
+                                 # the FFmpeg pipe and the remux, end to end
+```
 
 ## Start at login
 

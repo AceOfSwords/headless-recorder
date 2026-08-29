@@ -75,6 +75,11 @@ internal static class Monitors
 
     public static string LastSource { get; private set; } = "unknown";
 
+    [System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage(
+        "Trimming", "IL2050",
+        Justification = "The DXGI interfaces are rooted by ILLink.Descriptors.xml and this path " +
+                        "is verified end to end by 'recorder --check', which prints 'via dxgi' " +
+                        "only when the vtable calls actually succeeded.")]
     private static List<MonitorTarget> Enumerate()
     {
         var list = new List<MonitorTarget>();
@@ -102,8 +107,11 @@ internal static class Monitors
                 Marshal.ReleaseComObject(factory);
             }
         }
-        catch
+        catch (Exception ex)
         {
+            // Worth a line rather than a silent fallback: the fallback uses a DIFFERENT display
+            // ordering, so ddagrab can end up recording the wrong monitor and nothing says why.
+            Log.Write("monitors: DXGI enumeration failed, falling back to screen order: " + ex.GetType().Name + ": " + ex.Message);
             list.Clear();
         }
 
@@ -113,14 +121,14 @@ internal static class Monitors
             return list;
         }
 
-        // Fallback: assume Screen order matches DXGI output order. Usually true on a
-        // single-GPU machine, but this is the path most likely to need a tweak.
+        // Fallback: assume EnumDisplayMonitors order matches DXGI output order. Usually true
+        // on a single-GPU machine, but this is the path most likely to need a tweak.
         LastSource = "screen-order (dxgi unavailable)";
-        var screens = Screen.AllScreens;
-        for (int i = 0; i < screens.Length; i++)
+        var screens = Native.AllMonitors();
+        for (int i = 0; i < screens.Count; i++)
         {
             var r = Win32.RECT.From(screens[i].Bounds);
-            list.Add(new MonitorTarget(i, screens[i].Bounds, screens[i].DeviceName,
+            list.Add(new MonitorTarget(i, screens[i].Bounds, screens[i].Device,
                                       Win32.MonitorFromRect(ref r, Win32.MONITOR_DEFAULTTONEAREST)));
         }
         return list;

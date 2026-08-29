@@ -17,7 +17,7 @@ internal static class WindowList
         var shell = Win32.GetShellWindow();
         var desktop = Win32.GetDesktopWindow();
         uint self = (uint)Environment.ProcessId;
-        var virt = SystemInformation.VirtualScreen;
+        var virt = Native.VirtualScreen;
 
         // EnumWindows walks top-level windows in Z-order, topmost first.
         Win32.EnumWindows((h, _) =>
