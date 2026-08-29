@@ -96,23 +96,27 @@ internal sealed class TrayApp : ApplicationContext
     private ContextMenuStrip BuildMenu()
     {
         var m = new ContextMenuStrip();
+
+        // Grouped by what you are doing, most frequent first: record, then look at what you
+        // recorded, then change how it records, then the app itself.
         m.Items.Add("Capture / stop", null, (_, _) => OnHotkey());
+        m.Items.Add(new ToolStripSeparator());
+
+        m.Items.Add("Open recordings folder", null, (_, _) => OpenOutputFolder());
         m.Items.Add(new ToolStripSeparator());
 
         var profiles = new ToolStripMenuItem("Profile");
         m.Items.Add(profiles);
-
-        m.Items.Add("Open recordings folder", null, (_, _) => OpenOutputFolder());
-        m.Items.Add("Edit config", null, (_, _) => ShellOpen(_cfgPath));
+        var folder = new ToolStripMenuItem("Recordings folder...", null, (_, _) => ChangeOutputFolder());
+        m.Items.Add(folder);
+        m.Items.Add("Edit config file", null, (_, _) => ShellOpen(_cfgPath));
         m.Items.Add("Reload config", null, (_, _) => ReloadConfig());
-        m.Items.Add("Show log", null, (_, _) => ShellOpen(Log.FilePath));
         m.Items.Add(new ToolStripSeparator());
 
-        var startup = new ToolStripMenuItem("Start with Windows", null, (_, _) => ToggleStartup())
-        {
-            CheckOnClick = false,
-        };
+        var startup = new ToolStripMenuItem("Start with Windows", null, (_, _) => ToggleStartup());
         m.Items.Add(startup);
+        m.Items.Add("Show log", null, (_, _) => ShellOpen(Log.FilePath));
+        m.Items.Add(new ToolStripSeparator());
         m.Items.Add("Quit", null, (_, _) => Quit());
 
         m.Opening += (_, _) =>
@@ -138,6 +142,11 @@ internal sealed class TrayApp : ApplicationContext
             }
             profiles.Text = $"Profile: {_cfg.Profile}";
 
+            // The path is what you actually want to see here, not the word "folder".
+            var dir = Environment.ExpandEnvironmentVariables(_cfg.Output.Directory);
+            folder.Text = "Recordings folder: " + Shorten(dir, 44);
+            folder.Enabled = _state == State.Idle;
+
             startup.Checked = Startup.IsEnabled();
         };
         return m;
@@ -160,6 +169,56 @@ internal sealed class TrayApp : ApplicationContext
             return;
         }
         Log.Write($"profile switched to '{name}' from the tray");
+    }
+
+    /// <summary>Middle of a long path is what matters least; keep both ends.</summary>
+    private static string Shorten(string path, int max)
+    {
+        if (path.Length <= max) return path;
+        int tail = (max - 3) * 2 / 3;
+        int head = max - 3 - tail;
+        return path[..head] + "..." + path[^tail..];
+    }
+
+    /// <summary>
+    /// Same dialog as the first run, available whenever. Writes straight to the config file so
+    /// there is one source of truth, and the watcher reloads it like any other edit.
+    /// </summary>
+    private void ChangeOutputFolder()
+    {
+        if (_state != State.Idle) return;
+
+        try
+        {
+            var current = Environment.ExpandEnvironmentVariables(_cfg.Output.Directory);
+            using var dlg = new FolderBrowserDialog
+            {
+                Description = "Where should recordings be saved?",
+                UseDescriptionForTitle = true,
+                SelectedPath = Directory.Exists(current)
+                    ? current
+                    : Environment.GetFolderPath(Environment.SpecialFolder.MyVideos),
+                ShowNewFolderButton = true,
+            };
+            if (dlg.ShowDialog() != DialogResult.OK || string.IsNullOrWhiteSpace(dlg.SelectedPath))
+                return;
+
+            if (Config.TrySetOutputDirectoryInFile(_cfgPath, dlg.SelectedPath, out var err))
+            {
+                try { Directory.CreateDirectory(dlg.SelectedPath); } catch { }
+                Log.Write("recordings folder set to " + dlg.SelectedPath);
+            }
+            else
+            {
+                Log.Write("could not change the recordings folder: " + err);
+                Sounds.Error();
+                Notify("Could not change folder", err ?? "unknown error");
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Write("folder dialog failed: " + ex.Message);
+        }
     }
 
     private void ToggleStartup()

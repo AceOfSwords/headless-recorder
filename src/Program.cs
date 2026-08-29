@@ -15,15 +15,6 @@ internal static class Program
             args.RemoveRange(ci, 2);
         }
 
-        // Before anything reads it: a bare exe writes its own config on first run, so the only
-        // file that has to be copied anywhere is recorder.exe. Done for --check too, which is
-        // otherwise the first thing a new install runs and would report a missing config.
-        bool firstRun = Config.WriteDefaultIfMissing(cfgPath, out var writeErr);
-        if (firstRun)
-            Log.Write("wrote a default config to " + cfgPath);
-        else if (writeErr != null)
-            Log.Write("could not write a default config to " + cfgPath + ": " + writeErr);
-
         if (args.Any(a => a is "--help" or "-h" or "/?"))
         {
             WithConsole(PrintHelp);
@@ -32,6 +23,7 @@ internal static class Program
 
         if (args.Contains("--check"))
         {
+            EnsureConfig(cfgPath);
             int rc = 0;
             WithConsole(() => rc = Check(cfgPath));
             return rc;
@@ -39,6 +31,7 @@ internal static class Program
 
         if (args.Contains("--windows"))
         {
+            EnsureConfig(cfgPath);
             WithConsole(ListWindows);
             return 0;
         }
@@ -51,12 +44,20 @@ internal static class Program
             int si = args.IndexOf("--seconds");
             if (si >= 0 && si + 1 < args.Count && int.TryParse(args[si + 1], out var s)) seconds = s;
 
+            EnsureConfig(cfgPath);
             int rc = 0;
             WithConsole(() => rc = RecordMonitor(cfgPath, monitor, seconds));
             return rc;
         }
 
         // Tray mode. One instance owns the hotkey; a second would silently fail to register it.
+        //
+        // The singleton check comes BEFORE the config is created, and that order matters. It
+        // used to be the other way round, and deleting recorder.yaml while the tray app was
+        // running, then launching it again, did this: the second process wrote a fresh config,
+        // hit this check, exited - and the folder prompt, which only fires on the run that
+        // created the config, never got its chance. The config was silently back to defaults
+        // and the one opportunity to ask had been spent by a process that could not ask.
         using var mutex = new Mutex(true, "Local\\recorder-tray-singleton", out bool isNew);
         if (!isNew)
         {
@@ -65,6 +66,7 @@ internal static class Program
             return 1;
         }
 
+        bool firstRun = EnsureConfig(cfgPath);
         ApplicationConfiguration.Initialize();
 
         // Asked once, on the run that created the config, and only in tray mode: the CLI modes
@@ -75,6 +77,20 @@ internal static class Program
 
         Application.Run(new TrayApp(cfgPath));
         return 0;
+    }
+
+    /// <summary>
+    /// Writes the built-in config if there is none, so a bare exe is a complete install.
+    /// Returns true if it created one, which is what makes that run the "first run".
+    /// </summary>
+    private static bool EnsureConfig(string cfgPath)
+    {
+        bool created = Config.WriteDefaultIfMissing(cfgPath, out var err);
+        if (created)
+            Log.Write("wrote a default config to " + cfgPath);
+        else if (err != null)
+            Log.Write("could not write a default config to " + cfgPath + ": " + err);
+        return created;
     }
 
     /// <summary>

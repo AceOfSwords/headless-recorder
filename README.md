@@ -43,7 +43,8 @@ lands in your recordings folder, named like `2026-08-28_143210_Elden Ring.mp4`.
 
 Everything lives in `recorder.yaml` next to the exe, and the exe writes it itself on first
 run - `recorder.exe` alone is a complete install. That first run also asks once where to save
-recordings; cancel and it uses `%USERPROFILE%/Videos/Recordings`. Nothing is asked again. An existing config is never touched: it is
+recordings; cancel and it uses `%USERPROFILE%/Videos/Recordings`. Nothing is asked again, and
+the folder can be changed any time from the tray menu. An existing config is never touched: it is
 hand-edited, and losing those edits to a silent rewrite would be worse than missing a new
 default, so a new setting added later has to be copied in by hand (the log says when a config
 was generated). Delete the file to get the current defaults back.
