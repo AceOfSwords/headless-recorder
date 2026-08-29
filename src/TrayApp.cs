@@ -268,12 +268,15 @@ internal sealed class TrayApp : ApplicationContext
     {
         try
         {
+            // GetFullPath, always. The config carries forward slashes - "D:/Recordings" - which
+            // are fine everywhere in .NET and fine in ffmpeg, but Explorer is not .NET: given
+            // "/select,\"D:/Recordings\clip.mp4\"" it parses as far as the drive and opens D:            // instead, with no error. GetFullPath is what turns that into a real Windows path.
             if (_lastOutput != null && File.Exists(_lastOutput))
             {
-                Process.Start("explorer.exe", $"/select,\"{_lastOutput}\"");
+                Process.Start("explorer.exe", $"/select,\"{Path.GetFullPath(_lastOutput)}\"");
                 return;
             }
-            var dir = Environment.ExpandEnvironmentVariables(_cfg.Output.Directory);
+            var dir = Path.GetFullPath(Environment.ExpandEnvironmentVariables(_cfg.Output.Directory));
             Directory.CreateDirectory(dir);
             ShellOpen(dir);
         }
@@ -747,7 +750,9 @@ internal sealed class TrayApp : ApplicationContext
         name = Regex.Replace(name, @"[_\-\s]{2,}", "_").Trim('_', '-', ' ');
         if (name.Length == 0) name = now.ToString("yyyy-MM-dd_HHmmss");
 
-        var dir = Environment.ExpandEnvironmentVariables(_cfg.Output.Directory);
+        // Normalised here so every path that leaves this method is a real Windows path, and
+        // the log, the HUD and Explorer all agree on how it is spelled.
+        var dir = Path.GetFullPath(Environment.ExpandEnvironmentVariables(_cfg.Output.Directory));
         Directory.CreateDirectory(dir);
 
         var ext = "." + _cfg.Output.RecordExt.TrimStart('.');

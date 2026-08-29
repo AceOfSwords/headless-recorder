@@ -314,7 +314,9 @@ internal static class Program
             return 1;
         }
 
-        var dir = Environment.ExpandEnvironmentVariables(cfg.Output.Directory);
+        // GetFullPath so the CLI spells paths the same way the tray does: the config uses
+        // forward slashes, which .NET accepts but Explorer does not.
+        var dir = Path.GetFullPath(Environment.ExpandEnvironmentVariables(cfg.Output.Directory));
         Directory.CreateDirectory(dir);
         var stem = $"{DateTime.Now:yyyy-MM-dd_HHmmss}_cli";
         var recordPath = Path.Combine(dir, stem + "." + cfg.Output.RecordExt.TrimStart('.'));
