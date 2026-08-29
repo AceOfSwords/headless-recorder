@@ -255,19 +255,25 @@ These are load-bearing. `tools/bench.sh` reproduces them.
     | 32 | 84.3 | 78.9 | 59 MB |
 
     qp22 spends 70% more bytes than qp26 for 3 VMAF points nobody can see. qp26 is the knee
-    and is now the `wgc` default. Live recordings run ~20% larger than this table because the
-    master was itself compressed, so expect ~165 MB per 30s.
-18. **AMF preanalysis does nothing under CQP.** AMD's own tuning guide recommends
+    and is now the `wgc` default.
+19. **Content dominates QP, so never compare two different recordings.** Three live clips at
+    the same qp26 measured 110, 147 and 152 MB per 30s - a 38% spread from scene alone, wider
+    than the gap between two QP settings. Judged that way, qp30 once looked 3% smaller than
+    qp26, which is nonsense. Encoded from an identical source it is **48% smaller**, matching
+    the sweep above. Any encoder comparison has to hold the content fixed; live A/B does not.
+    In practice expect 110-150 MB per 30s on `wgc` and 55-80 on `wgc_small`, depending
+    entirely on what is on screen.
+20. **AMF preanalysis does nothing under CQP.** AMD's own tuning guide recommends
     `-preanalysis 1 -pa_taq_mode 2` with CAQ, so it was measured: at qp26, 72.18 MB against
     72.16 MB plain, VMAF 96.37 against 96.37 - identical to two decimals, and the same null
     result at qp28. The PA parameters need a rate control mode that adapts bitrate; under CQP
     they are silently ignored. Do not add them.
-19. **`-usage high_quality` is still wrong even though AMD recommends it.** Their guide targets
-    offline transcoding. See note 7: a 19x throughput collapse, unusable for live capture.
-20. **VMAF against a VFR reference is meaningless.** The first attempt scored qp24 at VMAF 72
+21. **VMAF against a VFR reference is meaningless.** The first attempt scored qp24 at VMAF 72
     with a 1% low of 3.2, because wallclock timestamps left the two streams frame-misaligned.
     Always build a CFR master first and encode the comparisons from that.
 
+22. **`-usage high_quality` is still wrong even though AMD recommends it.** Their guide targets
+    offline transcoding. See note 7: a 19x throughput collapse, unusable for live capture.
 **Encoder**
 
 6. **HEVC beats H.264 on both axes here** — smaller *and* faster (384 vs 199 fps in the
