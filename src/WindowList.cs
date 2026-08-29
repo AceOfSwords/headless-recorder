@@ -26,7 +26,9 @@ internal static class WindowList
             if (exclude != null && exclude.Contains(h)) return true;
             if (!Win32.IsWindowVisible(h) || Win32.IsIconic(h)) return true;
 
-            Win32.GetWindowThreadProcessId(h, out uint pid);
+            // A zero thread id means the window died between EnumWindows handing it to us and
+            // this call, in which case pid is meaningless and the window is not a candidate.
+            if (Win32.GetWindowThreadProcessId(h, out uint pid) == 0) return true;
             if (pid == self) return true;
 
             long ex = Win32.GetWindowLongPtr(h, Win32.GWL_EXSTYLE).ToInt64();

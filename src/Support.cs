@@ -24,7 +24,7 @@ internal static class Log
 
     public static string FilePath => Path.Combine(Dir, "recorder.log");
 
-    private static readonly object Gate = new();
+    private static readonly Lock Gate = new();
 
     public static void Write(string message)
     {

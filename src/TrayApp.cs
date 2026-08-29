@@ -5,8 +5,12 @@ using System.Text.RegularExpressions;
 
 namespace Recorder;
 
-internal sealed class TrayApp : ApplicationContext
+internal sealed partial class TrayApp : ApplicationContext
 {
+    /// <summary>Collapses runs of separators left behind by an empty {window}.</summary>
+    [GeneratedRegex(@"[_\-\s]{2,}")]
+    private static partial Regex SeparatorRunPattern();
+
     private enum State { Idle, Selecting, Starting, Recording, Stopping }
 
     private const int HotkeyId = 1;
@@ -657,6 +661,9 @@ internal sealed class TrayApp : ApplicationContext
         var cfg = _cfg;
         Task.Run(() =>
         {
+            // Still synchronous: StopGraceful has to wait on ffmpeg flushing its encoder, and
+            // the whole point of this Task is that the UI thread does not. Making it async
+            // would move the wait, not remove it, and every caller here is already off-thread.
             bool graceful = Ffmpeg.StopGraceful(s);
             string finalPath = s.RecordPath;
             bool remuxOk = true;
@@ -747,7 +754,7 @@ internal sealed class TrayApp : ApplicationContext
         var name = Config.Expand(_cfg.Output.Filename, vars);
 
         // An empty {window} would otherwise leave a dangling separator.
-        name = Regex.Replace(name, @"[_\-\s]{2,}", "_").Trim('_', '-', ' ');
+        name = SeparatorRunPattern().Replace(name, "_").Trim('_', '-', ' ');
         if (name.Length == 0) name = now.ToString("yyyy-MM-dd_HHmmss");
 
         // Normalised here so every path that leaves this method is a real Windows path, and

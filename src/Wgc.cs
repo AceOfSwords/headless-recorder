@@ -216,7 +216,9 @@ internal sealed class WgcCapture : IDisposable
     private GpuConverter? _converter;
     private Rectangle _crop;
     private Windows.Graphics.SizeInt32 _poolSize;
-    private readonly object _gate = new();
+    // System.Threading.Lock, not an object: this is entered on every frame arrival, and the
+    // dedicated type skips the monitor-on-object-header path entirely.
+    private readonly Lock _gate = new();
     private volatile bool _stopping;
 
     // A bounded hand-off so a stalled ffmpeg cannot make FrameArrived block the capture
@@ -526,7 +528,7 @@ internal sealed class WgcCapture : IDisposable
         catch (Exception ex) { Log.Write("wgc: could not disable capture border: " + ex.Message); }
     }
 
-    private GraphicsCaptureItem CreateItemForWindow(IntPtr hwnd)
+    private static GraphicsCaptureItem CreateItemForWindow(IntPtr hwnd)
     {
         var iid = IID_GraphicsCaptureItem;
         int hr = GetItemInterop().CreateForWindow(hwnd, ref iid, out var ptr);
@@ -535,7 +537,7 @@ internal sealed class WgcCapture : IDisposable
         finally { Marshal.Release(ptr); }
     }
 
-    private GraphicsCaptureItem CreateItemForMonitor(IntPtr hmon)
+    private static GraphicsCaptureItem CreateItemForMonitor(IntPtr hmon)
     {
         var iid = IID_GraphicsCaptureItem;
         int hr = GetItemInterop().CreateForMonitor(hmon, ref iid, out var ptr);
@@ -561,7 +563,7 @@ internal sealed class WgcCapture : IDisposable
             try { return (IGraphicsCaptureItemInterop)Marshal.GetObjectForIUnknown(factory); }
             finally { Marshal.Release(factory); }
         }
-        finally { WindowsDeleteString(hstr); }
+        finally { _ = WindowsDeleteString(hstr); }
     }
 
     // ---------- capture ----------

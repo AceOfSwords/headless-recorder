@@ -66,7 +66,7 @@ internal sealed class RecordingSession
     public WgcCapture? Wgc { get; set; }
 
     private readonly Queue<string> _stderr = new();
-    private readonly object _lock = new();
+    private readonly Lock _lock = new();
 
     public void AppendStderr(string line)
     {
@@ -83,11 +83,15 @@ internal sealed class RecordingSession
     }
 }
 
-internal static class Ffmpeg
+internal static partial class Ffmpeg
 {
+    /// <summary>ffmpeg's -stats lines; the LAST match is the final frame count.</summary>
+    [System.Text.RegularExpressions.GeneratedRegex(@"frame=\s*(\d+)")]
+    private static partial System.Text.RegularExpressions.Regex FrameCountPattern();
+
     // -nostats suppresses the carriage-return progress spam that would otherwise dominate
     // the stderr ring buffer we keep for diagnostics.
-    private static readonly string[] GlobalArgs = { "-hide_banner", "-nostats", "-loglevel", "info", "-y" };
+    private static readonly string[] GlobalArgs = ["-hide_banner", "-nostats", "-loglevel", "info", "-y"];
 
     public static Dictionary<string, string> Placeholders(Config cfg, CaptureTarget t) => new()
     {
@@ -405,7 +409,7 @@ internal static class Ffmpeg
             var (_, log) = RunToCompletion(cfg, args, 120000);
 
             int frames = -1;
-            foreach (var m in System.Text.RegularExpressions.Regex.Matches(log, @"frame=\s*(\d+)"))
+            foreach (var m in FrameCountPattern().Matches(log))
                 if (m is System.Text.RegularExpressions.Match mm &&
                     int.TryParse(mm.Groups[1].Value, out var n)) frames = n;
             return frames;

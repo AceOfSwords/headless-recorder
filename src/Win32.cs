@@ -1,5 +1,4 @@
 using System.Runtime.InteropServices;
-using System.Text;
 
 namespace Recorder;
 
@@ -74,8 +73,10 @@ internal static class Win32
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW", SetLastError = true)]
     public static extern IntPtr GetWindowLongPtr(IntPtr hWnd, int nIndex);
 
+    // A span rather than a StringBuilder: StringBuilder marshalling allocates and copies twice,
+    // and this runs for every top-level window each time the selector opens.
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    public static extern int GetWindowTextW(IntPtr hWnd, StringBuilder text, int maxCount);
+    public static extern int GetWindowTextW(IntPtr hWnd, ref char text, int maxCount);
 
     [DllImport("user32.dll")]
     public static extern int GetWindowTextLengthW(IntPtr hWnd);
@@ -84,9 +85,20 @@ internal static class Win32
     {
         int len = GetWindowTextLengthW(hWnd);
         if (len <= 0) return string.Empty;
-        var sb = new StringBuilder(len + 1);
-        GetWindowTextW(hWnd, sb, sb.Capacity);
-        return sb.ToString();
+
+        // GetWindowTextLengthW can over-report, and the title may also change between the two
+        // calls, so the copied length is whatever the second call actually reports.
+        char[]? rented = len + 1 > 256 ? System.Buffers.ArrayPool<char>.Shared.Rent(len + 1) : null;
+        try
+        {
+            Span<char> buffer = rented ?? stackalloc char[256];
+            int copied = GetWindowTextW(hWnd, ref MemoryMarshal.GetReference(buffer), buffer.Length);
+            return copied <= 0 ? string.Empty : new string(buffer[..copied]);
+        }
+        finally
+        {
+            if (rented != null) System.Buffers.ArrayPool<char>.Shared.Return(rented);
+        }
     }
 
     // ---- DWM ----

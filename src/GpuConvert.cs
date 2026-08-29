@@ -45,7 +45,7 @@ internal sealed class GpuConverter : IDisposable
     // WGC recycles a small set of textures through the frame pool, so the input views are worth
     // keeping. Keyed by native pointer because that is what identifies the underlying texture.
     private readonly Dictionary<IntPtr, ID3D11VideoProcessorInputView> _inputViews = new();
-    private readonly object _gate = new();
+    private readonly Lock _gate = new();
 
     /// <summary>
     /// Returns null and sets <paramref name="error"/> rather than throwing: every failure here

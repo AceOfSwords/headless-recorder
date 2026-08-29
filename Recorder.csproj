@@ -28,6 +28,10 @@
     <!-- DPI awareness is declared in app.manifest on purpose: it applies at process init,
          before any window exists. SetHighDpiMode would run too late to be reliable. -->
     <NoWarn>$(NoWarn);WFO0003</NoWarn>
+    <!-- Nothing was telling us about any of this before; the analyzers are the point, not the
+         individual fixes they prompted. -->
+    <EnableNETAnalyzers>true</EnableNETAnalyzers>
+    <AnalysisLevel>latest-recommended</AnalysisLevel>
     <!-- Console output from the CLI check modes must reach an attached console -->
     <DisableWinExeOutputInference>true</DisableWinExeOutputInference>
   </PropertyGroup>

@@ -256,7 +256,7 @@ internal sealed class Config
             for (int i = 0; i < lines.Length; i++)
             {
                 var line = lines[i];
-                if (line.Length > 0 && !char.IsWhiteSpace(line[0]) && !line.StartsWith("#"))
+                if (line.Length > 0 && !char.IsWhiteSpace(line[0]) && !line.StartsWith('#'))
                     inOutput = line.StartsWith("output:", StringComparison.Ordinal);
 
                 if (!inOutput || !line.TrimStart().StartsWith("directory:", StringComparison.Ordinal))
