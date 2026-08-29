@@ -380,28 +380,75 @@ internal sealed class Config
     private static readonly char[] Invalid =
         Path.GetInvalidFileNameChars().Concat(new[] { '\r', '\n', '\t' }).Distinct().ToArray();
 
-    /// <summary>Window titles go straight into filenames, so they need scrubbing.</summary>
+    /// <summary>
+    /// Window titles go straight into filenames, so they need scrubbing - and OS validity is
+    /// not the bar. Path.GetInvalidFileNameChars() accepts plenty of characters that make a
+    /// filename unusable in practice: a real recording here came out named
+    /// "2026-08-29_143133_✳ Headless recorder foundation.mp4", because U+2733 (an editor
+    /// glyph in the title bar) is a perfectly legal filename character.
+    ///
+    /// So symbols, emoji, control and format characters are dropped, while LETTERS IN EVERY
+    /// SCRIPT are kept: a Cyrillic or CJK window title should produce a Cyrillic or CJK
+    /// filename, not an empty one. Math and currency symbols survive too, so C++ stays C++.
+    ///
+    /// Iteration is by rune rather than by char, which matters twice over: an astral-plane
+    /// emoji is classified and dropped as one unit instead of two stray surrogates, and the
+    /// length cap can no longer slice a surrogate pair in half and leave an unpaired one.
+    /// </summary>
     public static string SanitizeForFilename(string s, int maxLength = 60)
     {
         if (string.IsNullOrWhiteSpace(s)) return string.Empty;
 
         var sb = new StringBuilder(s.Length);
         bool lastSpace = false;
-        foreach (char c in s)
+
+        foreach (var rune in s.EnumerateRunes())
         {
-            char ch = Invalid.Contains(c) ? ' ' : c;
-            if (ch == ' ')
+            if (Drop(rune))
             {
-                if (lastSpace) continue;
+                // Becomes a separator rather than vanishing, so "Foo✳Bar" reads as
+                // "Foo Bar" instead of "FooBar". The collapse below tidies up the runs.
+                if (lastSpace || sb.Length == 0) continue;
                 lastSpace = true;
+                sb.Append(' ');
+                continue;
             }
-            else lastSpace = false;
-            sb.Append(ch);
+            lastSpace = false;
+            sb.Append(rune.ToString());
         }
 
         var outp = sb.ToString().Trim();
-        if (outp.Length > maxLength) outp = outp[..maxLength].TrimEnd();
+
+        if (outp.Length > maxLength)
+        {
+            int cut = maxLength;
+            if (char.IsHighSurrogate(outp[cut - 1])) cut--;   // never split a pair
+            outp = outp[..cut].TrimEnd();
+        }
+
         // Windows silently rejects trailing dots and spaces.
         return outp.TrimEnd('.', ' ');
+    }
+
+    private static bool Drop(System.Text.Rune r)
+    {
+        if (r.IsBmp && Invalid.Contains((char)r.Value)) return true;
+        if (System.Text.Rune.IsWhiteSpace(r)) return true;
+
+        // Variation selectors are Nonspacing marks, so they survive the category test below,
+        // and would be left behind as invisible junk once their emoji is gone.
+        if (r.Value is >= 0xFE00 and <= 0xFE0F) return true;
+
+        return System.Text.Rune.GetUnicodeCategory(r) switch
+        {
+            System.Globalization.UnicodeCategory.Control or
+            System.Globalization.UnicodeCategory.Format or
+            System.Globalization.UnicodeCategory.Surrogate or
+            System.Globalization.UnicodeCategory.PrivateUse or
+            System.Globalization.UnicodeCategory.OtherNotAssigned or
+            System.Globalization.UnicodeCategory.OtherSymbol or
+            System.Globalization.UnicodeCategory.ModifierSymbol => true,
+            _ => false,
+        };
     }
 }
