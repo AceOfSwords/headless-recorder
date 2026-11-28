@@ -18,6 +18,12 @@ internal static class Sounds
     private static readonly Tone OkTone = Tone.Wood(0.15, (1175, 0));
     private static readonly Tone ErrorTone = Tone.Wood(0.22, (440, 0), (330, 0.13));
 
+    /// <summary>
+    /// How long the start knock lasts, with margin for the audio stack to get it out. Capture
+    /// begins only after this, so the knock is not in the recording.
+    /// </summary>
+    public const int StartDurationMs = 300;
+
     public static void Start() => StartTone.Play();
     public static void Stop() => StopTone.Play();
     public static void ConfigOk() => OkTone.Play();

@@ -48,7 +48,7 @@ Press **Ctrl+Shift+F9**:
 - **click bare desktop** — records the whole display under the cursor
 - **Esc or right-click** — cancel
 
-The icon turns red and beeps. Press **Ctrl+Shift+F9** again to stop: it beeps, and an MP4
+It knocks softly and the icon turns red. Press **Ctrl+Shift+F9** again to stop: a lower knock, and an MP4
 lands in your recordings folder, named like `2026-08-28_143210_Elden Ring.mp4`.
 
 ## Configuration
@@ -62,7 +62,7 @@ default, so a new setting added later has to be copied in by hand (the log says 
 was generated). Delete the file to get the current defaults back.
 
 Edit it and save; changes apply to the next recording without a restart. The selected profile is dry-run for 0.2s on every save, so
-a typo gets a double low beep and the last working config stays active — a bad edit cannot
+a typo gets two low knocks and the last working config stays active — a bad edit cannot
 break your hotkey.
 
 The FFmpeg command is not abstracted. `profiles:` holds raw argv with placeholders
@@ -187,7 +187,7 @@ encoder flushes and the container is finalised; killing is a fallback only, and 
 when it happened.
 
 State is an explicit machine (Idle → Selecting → Starting → Recording → Stopping), never
-"is the process alive". If FFmpeg dies mid-recording you get an error beep, a balloon, and
+"is the process alive". If FFmpeg dies mid-recording you get the two low error knocks, a balloon, and
 the argv plus stderr tail in `%LOCALAPPDATA%\recorder\recorder.log`.
 
 Audio is system audio only, via the `virtual-audio-capturer` dshow device. Microphones are

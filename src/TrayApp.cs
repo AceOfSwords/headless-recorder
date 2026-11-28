@@ -417,6 +417,16 @@ internal sealed partial class TrayApp : IDisposable
         }
 
         _state = State.Starting;
+
+        // The start knock plays BEFORE ffmpeg opens the audio device, and capture waits for it
+        // to finish. Played after, as it used to be, it landed in the first tenth of a second of
+        // every recording with sound: measured at -34 to -37 dB in the 880 Hz band, against a
+        // noise floor of about -65, and it is gone at the floor with this order. The device
+        // keeps nothing from before it opens, so finishing first is enough. The wait is safe:
+        // the hotkey is ignored while Starting, and 0.3s right after a click is not felt.
+        Sounds.Start();
+        Thread.Sleep(Sounds.StartDurationMs);
+
         try
         {
             _session = Ffmpeg.Start(_cfg, _cfg.Profile, target, path, (_, _) => OnFfmpegExited());
@@ -433,7 +443,6 @@ internal sealed partial class TrayApp : IDisposable
 
             _state = State.Recording;
             _tray.SetIcon(_recIcon);
-            Sounds.Start();
 
             var session = _session;
             _cpuSampledUtc = default; _cpuPercent = -1;
