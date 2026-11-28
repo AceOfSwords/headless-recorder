@@ -30,6 +30,16 @@ internal sealed partial class TrayApp : IDisposable
     private DateTime _lastCfgEvent = DateTime.MinValue;
     private Hud? _hud;
 
+    // Setup state for a PC that is not the one this was built on - see CheckSetup.
+    private bool _ffmpegMissing;
+    private bool _offerOpen;
+    private bool _downloading;
+    private volatile int _downloadPct;
+    private DownloadBar? _downloadBar;
+    private bool _profileFallbackTried;
+    private bool _audioWarned;
+    private bool _audioInstalling;
+
     // CPU is a rate, so it needs a previous sample to subtract from.
     private DateTime _cpuSampledUtc;
     private TimeSpan _cpuLastTotal;
@@ -62,7 +72,7 @@ internal sealed partial class TrayApp : IDisposable
             Sounds.Error();
         }
         UpdateTooltip();
-        ValidateProfileAsync(chirpOnSuccess: false);
+        CheckSetup(chirpOnSuccess: false);
     }
 
     // ---------- tray plumbing ----------
@@ -91,6 +101,13 @@ internal sealed partial class TrayApp : IDisposable
         // recorded, then change how it records, then the app itself.
         menu.Item(_state == State.Recording ? "Stop recording" : "Capture",
                   OnHotkey, enabled: _state is State.Idle or State.Recording);
+        if (_ffmpegMissing)
+            menu.Item(_downloading ? $"Downloading FFmpeg... {_downloadPct}%" : "Download FFmpeg...",
+                      OfferFfmpegDownload, enabled: !_downloading);
+        else if (_audioInstalling || MachineProbe.MissingAudioDevice(_cfg, _cfg.Profile) != null)
+            menu.Item(_audioInstalling ? "Installing sound add-on..." : "Install sound add-on...",
+                      () => OfferAudioAddon(askedByUser: true),
+                      enabled: !_audioInstalling && _state == State.Idle);
         menu.Separator();
 
         menu.Item("Open recordings folder", OpenOutputFolder);
@@ -100,10 +117,12 @@ internal sealed partial class TrayApp : IDisposable
         foreach (var name in _cfg.Profiles.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase))
         {
             var backend = _cfg.BackendFor(name).ToString().ToLowerInvariant();
-            profiles.Item($"{name}  ({backend})", () => SwitchProfile(name),
+            var broken = MachineProbe.BrokenEncoder(_cfg, name);
+            var label = broken == null ? $"{name}  ({backend})" : $"{name}  (no {broken} on this PC)";
+            profiles.Item(label, () => SwitchProfile(name),
                           // Switching mid-recording would apply to the NEXT recording anyway,
                           // which reads as a no-op and invites a second click. Say no instead.
-                          enabled: _state == State.Idle,
+                          enabled: _state == State.Idle && broken == null,
                           isChecked: string.Equals(name, _cfg.Profile, StringComparison.Ordinal));
         }
 
@@ -214,6 +233,8 @@ internal sealed partial class TrayApp : IDisposable
                 $"recorder - recording {DateTime.UtcNow - _session.StartedUtc:hh\\:mm\\:ss}",
             State.Stopping => "recorder - finalising",
             State.Selecting => "recorder - selecting",
+            _ when _downloading => $"recorder - downloading FFmpeg {_downloadPct}%",
+            _ when _ffmpegMissing => "recorder - FFmpeg missing",
             _ => _cfgError != null ? "recorder - CONFIG ERROR" : "recorder - idle",
         };
         if (text.Length > 63) text = text[..63];
@@ -223,6 +244,12 @@ internal sealed partial class TrayApp : IDisposable
     private void Notify(string title, string message)
     {
         try { _tray.Balloon(title, message); } catch { }
+    }
+
+    /// <summary>Setup news: no warning icon, no sound. Nothing here is an emergency.</summary>
+    private void NotifyQuiet(string title, string message)
+    {
+        try { _tray.Balloon(title, message, quiet: true); } catch { }
     }
 
     private static void ShellOpen(string path)
@@ -294,6 +321,22 @@ internal sealed partial class TrayApp : IDisposable
 
     private void BeginSelection()
     {
+        // Before anything else: without ffmpeg there is nothing to record WITH, and finding
+        // that out after the selection overlay has been and gone is the worst moment to.
+        if (FfmpegLocator.Resolve(_cfg.FfmpegPath) == null)
+        {
+            _ffmpegMissing = true;
+            UpdateTooltip();
+            OfferFfmpegDownload();
+            return;
+        }
+        if (_ffmpegMissing)
+        {
+            // Put in place by hand since it was found missing; catch up on the encoder and
+            // audio checks that could not run without it.
+            CheckSetup(chirpOnSuccess: false);
+        }
+
         if (_cfgError != null)
         {
             Sounds.Error();
@@ -401,6 +444,17 @@ internal sealed partial class TrayApp : IDisposable
                       $"at {t2.Local.X},{t2.Local.Y} output_idx={t2.OutputIndex} " +
                       $"backend={_cfg.BackendFor(_cfg.Profile).ToString().ToLowerInvariant()} " +
                       $"profile={_cfg.Profile} -> {path}");
+        }
+        catch (FfmpegNotFoundException ex)
+        {
+            // Deleted or moved since the check in BeginSelection.
+            Log.Write(ex.Message);
+            _session = null;
+            _state = State.Idle;
+            _ffmpegMissing = true;
+            UpdateTooltip();
+            OfferFfmpegDownload();
+            return;
         }
         catch (Exception ex)
         {
@@ -760,7 +814,9 @@ internal sealed partial class TrayApp : IDisposable
         _msg.Post(ReloadConfig);
     }
 
-    private void ReloadConfig()
+    private void ReloadConfig() => ReloadConfig(chirpOnSuccess: true);
+
+    private void ReloadConfig(bool chirpOnSuccess)
     {
         var fresh = Config.Load(_cfgPath, out var err);
         if (err != null)
@@ -776,7 +832,261 @@ internal sealed partial class TrayApp : IDisposable
         _cfgError = null;
         RegisterHotkeyFromConfig();
         UpdateTooltip();
-        ValidateProfileAsync(chirpOnSuccess: true);
+        CheckSetup(chirpOnSuccess);
+    }
+
+    // ---------- setup on someone else's PC ----------
+
+    /// <summary>
+    /// Everything this PC must have before the selected profile can work, in dependency
+    /// order: ffmpeg, then the encoders and audio device the profiles name, then the dry run.
+    /// Runs at startup, after every config reload, and once a download finishes.
+    /// </summary>
+    private void CheckSetup(bool chirpOnSuccess)
+    {
+        if (FfmpegLocator.Resolve(_cfg.FfmpegPath) == null)
+        {
+            bool firstTime = !_ffmpegMissing;
+            _ffmpegMissing = true;
+            Log.Write(FfmpegLocator.NotFound(_cfg.FfmpegPath).Message);
+            UpdateTooltip();
+            // Asked once on its own; after that the hotkey and the tray menu ask again.
+            if (firstTime && !_downloading) _msg.Post(OfferFfmpegDownload);
+            return;
+        }
+        _ffmpegMissing = false;
+        UpdateTooltip();
+
+        var cfg = _cfg;
+        Task.Run(() =>
+        {
+            try { MachineProbe.Refresh(cfg); }
+            catch (Exception ex) { Log.Write("machine probe failed: " + ex.Message); }
+
+            if (_msg.IsDisposed) return;
+            _msg.Post(() =>
+            {
+                if (!ReferenceEquals(cfg, _cfg)) return;   // superseded by a newer reload
+                if (FallBackToWorkingProfile()) return;    // its own reload re-runs all this
+                WarnAboutMissingAudio();
+                ValidateProfileAsync(chirpOnSuccess);
+            });
+        });
+    }
+
+    /// <summary>
+    /// The profiles were tuned on an AMD card. On any other GPU the selected one cannot
+    /// encode at all, so switch - once, the first time it is found - to the first profile in
+    /// the file whose encoder demonstrably works here. File order is the preference order.
+    /// Only ever once per run: after that, choosing a profile is the user's business.
+    /// </summary>
+    private bool FallBackToWorkingProfile()
+    {
+        if (_profileFallbackTried) return false;
+        var broken = MachineProbe.BrokenEncoder(_cfg, _cfg.Profile);
+        if (broken == null) return false;
+        _profileFallbackTried = true;
+
+        var replacement = _cfg.Profiles.Keys.FirstOrDefault(p =>
+            MachineProbe.KnownToWork(_cfg, p) &&
+            (_cfg.BackendFor(p) != CaptureBackend.Wgc || WgcCapture.IsSupported()));
+
+        if (replacement == null)
+        {
+            Log.Write($"profile '{_cfg.Profile}' needs {broken}, which this PC lacks, and no " +
+                      "other profile has an encoder that works here");
+            NotifyQuiet("No working video encoder",
+                   $"{broken} is not available on this PC and no profile offers an alternative. " +
+                   "See the log.");
+            return false;
+        }
+
+        var encoder = MachineProbe.VideoEncoders(_cfg.ProfileArgs(replacement)).FirstOrDefault();
+        if (!Config.TrySetProfileInFile(_cfgPath, replacement, out var err))
+        {
+            Log.Write($"could not switch to profile '{replacement}': {err}");
+            return false;
+        }
+
+        Log.Write($"profile '{_cfg.Profile}' needs {broken}, which this PC lacks; " +
+                  $"switched to '{replacement}' ({encoder})");
+        NotifyQuiet($"Recording with {encoder}",
+               $"{broken} is not available on this PC, so the profile is now '{replacement}'. " +
+               "Change it any time from the tray menu.");
+        ReloadConfig(chirpOnSuccess: false);
+        return true;
+    }
+
+    private void WarnAboutMissingAudio()
+    {
+        if (_audioWarned) return;
+        var dev = MachineProbe.MissingAudioDevice(_cfg, _cfg.Profile);
+        if (dev == null) return;
+        _audioWarned = true;
+        Log.Write($"audio device '{dev}' is not installed; recordings will have no sound");
+
+        // Only the device the add-on provides can be fixed by installing the add-on. A profile
+        // naming some other device gets the plain notice.
+        if (dev.Equals("virtual-audio-capturer", StringComparison.OrdinalIgnoreCase) &&
+            !AudioAddon.WasDeclined)
+        {
+            OfferAudioAddon(askedByUser: false);
+            return;
+        }
+        NotifyQuiet("Recordings will have no sound",
+               $"The audio device '{dev}' is not installed." +
+               (dev.Equals("virtual-audio-capturer", StringComparison.OrdinalIgnoreCase)
+                   ? " Install it from the tray menu." : string.Empty));
+    }
+
+    /// <summary>
+    /// Downloads and runs the screen-capture-recorder installer, which is what provides
+    /// virtual-audio-capturer. Windows asks for admin rights once; nothing else is asked.
+    /// </summary>
+    private void OfferAudioAddon(bool askedByUser)
+    {
+        if (_audioInstalling || _offerOpen) return;
+
+        bool yes;
+        _offerOpen = true;
+        try
+        {
+            yes = Native.AskQuietly(_msg.Handle,
+                "Recordings will have no sound: the add-on that lets recorder hear your " +
+                "speakers is not installed.\n\n" +
+                $"Install it now? It is the free {AudioAddon.Name} project from GitHub, " +
+                $"{AudioAddon.SizeHint}. Windows will ask for permission, and will say the " +
+                "publisher is unknown because the installer is not signed.\n\n" +
+                "Choose No to record without sound. You can install it later from the tray menu.",
+                "recorder");
+        }
+        finally { _offerOpen = false; }
+
+        if (!yes)
+        {
+            Log.Write("sound add-on install declined");
+            if (!askedByUser) AudioAddon.RememberDeclined();
+            return;
+        }
+
+        _audioInstalling = true;
+        _downloadPct = 0;
+        _downloadBar = DownloadBar.TryShow("Downloading sound add-on", () => _downloadPct);
+        Log.Write("installing " + AudioAddon.Name);
+
+        Task.Run(async () =>
+        {
+            Exception? error = null;
+            try
+            {
+                await AudioAddon.InstallAsync(p =>
+                {
+                    _downloadPct = p;
+                    // The download is the only part with measurable progress; once it is done
+                    // Windows' own prompt and the silent install take over, so the bar goes.
+                    if (p >= 100 && !_msg.IsDisposed)
+                        _msg.Post(() => { _downloadBar?.Dispose(); _downloadBar = null; });
+                }).ConfigureAwait(false);
+            }
+            catch (Exception ex) { error = ex; }
+
+            if (_msg.IsDisposed) return;
+            _msg.Post(() =>
+            {
+                _audioInstalling = false;
+                _downloadBar?.Dispose();
+                _downloadBar = null;
+
+                if (error is AudioAddon.DeclinedException)
+                {
+                    Log.Write("sound add-on: " + error.Message);
+                    NotifyQuiet("Sound add-on not installed", "Recordings will have no sound.");
+                    return;
+                }
+                if (error != null)
+                {
+                    Log.Write("sound add-on install failed: " + error);
+                    NotifyQuiet("Sound add-on install failed", error.Message);
+                    return;
+                }
+
+                Log.Write(AudioAddon.Name + " installed");
+                NotifyQuiet("Sound add-on installed", "Recordings will include sound from now on.");
+                _audioWarned = false;
+                CheckSetup(chirpOnSuccess: false);   // re-lists audio devices
+            });
+        });
+    }
+
+    private void OfferFfmpegDownload()
+    {
+        if (_downloading)
+        {
+            NotifyQuiet("Still downloading FFmpeg", $"{_downloadPct}% done.");
+            return;
+        }
+        if (_offerOpen) return;   // a second hotkey press while the question is up
+
+        var dest = FfmpegDownload.Destination();
+        bool yes;
+        _offerOpen = true;
+        try
+        {
+            yes = Native.AskQuietly(_msg.Handle,
+                "recorder needs FFmpeg to record, and it was not found on this PC.\n\n" +
+                "Download it now? It is a free build from the FFmpeg-Builds project on GitHub, " +
+                $"{FfmpegDownload.SizeHint}, saved to:\n\n{dest}\n\n" +
+                "Or choose No and put ffmpeg.exe next to recorder.exe yourself.",
+                "recorder");
+        }
+        finally { _offerOpen = false; }
+
+        // Someone may have dropped ffmpeg.exe in place while the question was up.
+        if (FfmpegLocator.Resolve(_cfg.FfmpegPath) != null)
+        {
+            CheckSetup(chirpOnSuccess: false);
+            return;
+        }
+
+        if (!yes)
+        {
+            Log.Write("ffmpeg download declined");
+            return;
+        }
+
+        _downloading = true;
+        _downloadPct = 0;
+        UpdateTooltip();
+        Log.Write("downloading ffmpeg to " + dest);
+        _downloadBar = DownloadBar.TryShow("Downloading FFmpeg", () => _downloadPct);
+
+        Task.Run(async () =>
+        {
+            string? path = null;
+            Exception? error = null;
+            try { path = await FfmpegDownload.RunAsync(p => _downloadPct = p).ConfigureAwait(false); }
+            catch (Exception ex) { error = ex; }
+
+            if (_msg.IsDisposed) return;
+            _msg.Post(() =>
+            {
+                _downloading = false;
+                _downloadBar?.Dispose();
+                _downloadBar = null;
+                if (error != null)
+                {
+                    Log.Write("ffmpeg download failed: " + error);
+                    NotifyQuiet("FFmpeg download failed",
+                           error.Message + " You can put ffmpeg.exe next to recorder.exe instead.");
+                    UpdateTooltip();
+                    return;
+                }
+
+                Log.Write("ffmpeg installed at " + path);
+                NotifyQuiet("FFmpeg is ready", "Press the hotkey to record.");
+                CheckSetup(chirpOnSuccess: false);
+            });
+        });
     }
 
     /// <summary>
@@ -864,6 +1174,7 @@ internal sealed partial class TrayApp : IDisposable
         catch { }
 
         CloseHud();
+        _downloadBar?.Dispose();
         _watcher?.Dispose();
         _tray.Dispose();
         _msg.Dispose();

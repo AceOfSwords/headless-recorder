@@ -29,6 +29,13 @@ internal static class Program
             return rc;
         }
 
+        if (args.Contains("--download-ffmpeg"))
+        {
+            int rc = 0;
+            WithConsole(() => rc = DownloadFfmpeg());
+            return rc;
+        }
+
         if (args.Contains("--windows"))
         {
             EnsureConfig(cfgPath);
@@ -151,6 +158,7 @@ internal static class Program
               recorder --check                  validate config, list displays, dry-run profiles
               recorder --record-monitor N       record a whole display non-interactively
                        [--seconds S]            duration, default 5
+              recorder --download-ffmpeg        fetch FFmpeg from GitHub beside the exe
               recorder --config <path>          use a specific recorder.yaml
               recorder --help
 
@@ -186,6 +194,35 @@ internal static class Program
         Console.WriteLine("records the whole display under the cursor.");
     }
 
+    /// <summary>The tray offers this by itself; the CLI form is for scripting an install.</summary>
+    private static int DownloadFfmpeg()
+    {
+        Console.WriteLine($"downloading FFmpeg ({FfmpegDownload.SizeHint}) to {FfmpegDownload.Destination()}");
+        int pct = 0;
+        using var bar = DownloadBar.TryShow("Downloading FFmpeg", () => Volatile.Read(ref pct));
+        try
+        {
+            int shown = -1;
+            var task = FfmpegDownload.RunAsync(p =>
+            {
+                Volatile.Write(ref pct, p);
+                if (p / 10 == shown) return;
+                shown = p / 10;
+                Console.WriteLine($"  {p}%");
+            });
+            // The bar is a window, so its thread has to keep pumping messages while we wait.
+            while (!task.Wait(50)) UiLoop.DoEvents();
+            Console.WriteLine("installed " + task.GetAwaiter().GetResult());
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            if (ex is AggregateException { InnerException: { } inner }) ex = inner;
+            Console.WriteLine("FAILED: " + ex.Message);
+            return 1;
+        }
+    }
+
     private static int Check(string cfgPath)
     {
         bool allOk = true;
@@ -219,11 +256,36 @@ internal static class Program
         }
 
         Console.WriteLine();
-        Console.WriteLine($"ffmpeg       : {cfg.FfmpegPath}");
+        var ffmpegExe = FfmpegLocator.Resolve(cfg.FfmpegPath);
+        Console.WriteLine($"ffmpeg       : {cfg.FfmpegPath}  ->  {ffmpegExe ?? "NOT FOUND"}");
+        if (ffmpegExe == null)
+        {
+            Console.WriteLine("  " + FfmpegLocator.NotFound(cfg.FfmpegPath).Message);
+            Console.WriteLine("  run recorder.exe without arguments to be offered a download, or put");
+            Console.WriteLine("  ffmpeg.exe next to recorder.exe");
+            Console.WriteLine();
+            Console.WriteLine($"log          : {Log.FilePath}");
+            Console.WriteLine("RESULT: problems found");
+            return 1;
+        }
         var (verOk, verLog) = Ffmpeg.RunToCompletion(cfg, new List<string> { "-version" }, 10000);
         var firstLine = verLog.Split('\n').FirstOrDefault(l => l.Trim().Length > 0)?.Trim() ?? "(no output)";
-        Console.WriteLine($"  {(verOk ? firstLine : "NOT FOUND / FAILED: " + firstLine)}");
+        Console.WriteLine($"  {(verOk ? firstLine : "FAILED: " + firstLine)}");
         if (!verOk) allOk = false;
+
+        if (cfgErr == null)
+        {
+            MachineProbe.Refresh(cfg);
+            var encoders = cfg.Profiles.Keys
+                .SelectMany(p => MachineProbe.VideoEncoders(cfg.ProfileArgs(p)))
+                .Distinct(StringComparer.OrdinalIgnoreCase);
+            Console.WriteLine();
+            Console.WriteLine("encoders     : (a real test encode, not ffmpeg -encoders)");
+            foreach (var e in encoders)
+                Console.WriteLine($"  {e,-14} {(MachineProbe.EncoderWorks(e) == true ? "works" : "not available on this PC")}");
+            var missingAudio = MachineProbe.MissingAudioDevice(cfg, cfg.Profile);
+            Console.WriteLine($"audio        : {(missingAudio == null ? "ok" : $"'{missingAudio}' is not installed; recording without sound")}");
+        }
 
         Console.WriteLine();
         Console.WriteLine($"wgc          : {(WgcCapture.IsSupported() ? "supported" : "NOT SUPPORTED")}" +
@@ -249,6 +311,18 @@ internal static class Program
                 catch { backend = "?"; }
 
                 Console.Write($"  {name,-14} {backend,-8} ");
+
+                // Every PC lacks some vendor's encoder, so a profile for hardware that is not
+                // here is not a problem - unless it is the one selected.
+                var missingEncoder = MachineProbe.BrokenEncoder(cfg, name);
+                if (missingEncoder != null)
+                {
+                    bool selected = string.Equals(name, cfg.Profile, StringComparison.Ordinal);
+                    Console.WriteLine($"{(selected ? "FAILED" : "n/a")}  (no {missingEncoder} on this PC)");
+                    if (selected) allOk = false;
+                    continue;
+                }
+
                 bool ok;
                 string log;
                 try { ok = Ffmpeg.DryRun(cfg, name, out log); }

@@ -287,11 +287,15 @@ internal sealed class TrayIcon : IDisposable
         _ = Native.Shell_NotifyIconW(Native.NIM_MODIFY, ref _data);
     }
 
-    public void Balloon(string title, string text)
+    /// <summary>
+    /// quiet: an information icon and no sound, for setup news. Otherwise a warning with the
+    /// system alert sound, kept for things that actually went wrong with a recording.
+    /// </summary>
+    public void Balloon(string title, string text, bool quiet = false)
     {
         _data.szInfoTitle = Truncate(title, 63);
         _data.szInfo = Truncate(text, 255);
-        _data.dwInfoFlags = Native.NIIF_WARNING;
+        _data.dwInfoFlags = quiet ? Native.NIIF_INFO | Native.NIIF_NOSOUND : Native.NIIF_WARNING;
         _data.uVersionOrTimeout = 6000;
         _data.uFlags = Native.NIF_INFO;
         _ = Native.Shell_NotifyIconW(Native.NIM_MODIFY, ref _data);

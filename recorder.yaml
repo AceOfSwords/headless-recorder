@@ -86,6 +86,8 @@ selector:
 hotkeys:
   capture: "Ctrl+Shift+5"   # press to select, press again to stop
 
+# A bare name is looked for beside recorder.exe, then in the ffmpeg folder beside it (where the
+# tray offers to download one if none is found), then on PATH. A full path is used exactly.
 ffmpeg_path: "ffmpeg"
 
 profile: wgc
@@ -102,6 +104,8 @@ finalize_overrides:
   wgc:          "-i {in} -c copy -tag:v hvc1 -movflags +faststart {out}"
   wgc_cfr:      "-i {in} -c copy -tag:v hvc1 -movflags +faststart {out}"
   wgc_small:    "-i {in} -c copy -tag:v hvc1 -movflags +faststart {out}"
+  wgc_nvenc:    "-i {in} -c copy -tag:v hvc1 -movflags +faststart {out}"
+  wgc_qsv:      "-i {in} -c copy -tag:v hvc1 -movflags +faststart {out}"
 
 # =======================================================================================
 # Raw ffmpeg argv. Passed straight through with ArgumentList, so no shell ever sees these.
@@ -224,6 +228,54 @@ profiles:
     -use_wallclock_as_timestamps 1 -i -
     -vf setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=pc
     -c:v hevc_amf -usage transcoding -quality quality -rc cqp -qp_i 30 -qp_p 30 -bf 0 -g 120
+    -fps_mode vfr
+    -c:a aac -b:a 192k -shortest
+
+  # ---------------------------------------------------------------------------------------
+  # OTHER GPUs. Everything above encodes with hevc_amf and simply fails without an AMD card.
+  #
+  # At startup every encoder named here is tested with a real three-frame encode - the
+  # ffmpeg -encoders list cannot tell you, it names every vendor whatever the hardware - and
+  # if the selected profile's encoder does not work on this PC, the recorder switches ONCE to
+  # the first profile in this file whose encoder does, and says so. File order is therefore
+  # the preference order: AMD, then NVIDIA, then Intel, then the CPU.
+  #
+  # UNMEASURED. Unlike the AMD profiles none of these has been through the VMAF harness, and
+  # a QP on one vendor's encoder is not the same picture as the same QP on another's. They
+  # are reasonable starting points, not tuned results.
+  #
+  # As everywhere else, an audio device that is not installed is dropped from the argv at
+  # run time, so these still record - without sound - when virtual-audio-capturer is missing.
+  # ---------------------------------------------------------------------------------------
+
+  # NVIDIA. constqp is NVENC's CQP; p4 is its middle preset.
+  wgc_nvenc: >-
+    -f dshow -i audio=virtual-audio-capturer
+    -f rawvideo -pixel_format {pixfmt} -video_size {w}x{h} -framerate {fps}
+    -use_wallclock_as_timestamps 1 -i -
+    -vf setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=pc
+    -c:v hevc_nvenc -preset p4 -tune hq -rc constqp -qp 26 -bf 0 -g 120
+    -fps_mode vfr
+    -c:a aac -b:a 192k -shortest
+
+  # Intel Quick Sync. global_quality without -q selects ICQ, QSV's constant-quality mode.
+  wgc_qsv: >-
+    -f dshow -i audio=virtual-audio-capturer
+    -f rawvideo -pixel_format {pixfmt} -video_size {w}x{h} -framerate {fps}
+    -use_wallclock_as_timestamps 1 -i -
+    -vf setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=pc
+    -c:v hevc_qsv -preset medium -global_quality 26 -g 120
+    -fps_mode vfr
+    -c:a aac -b:a 192k -shortest
+
+  # No usable GPU encoder at all. x264 on the CPU: works everywhere, costs several cores at
+  # high resolutions - drag a smaller region if frames drop. H.264, so no hvc1 finalize tag.
+  wgc_x264: >-
+    -f dshow -i audio=virtual-audio-capturer
+    -f rawvideo -pixel_format {pixfmt} -video_size {w}x{h} -framerate {fps}
+    -use_wallclock_as_timestamps 1 -i -
+    -vf setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=pc
+    -c:v libx264 -preset veryfast -crf 23 -pix_fmt yuv420p -g 120
     -fps_mode vfr
     -c:a aac -b:a 192k -shortest
 

@@ -9,16 +9,28 @@ A personal tool, built and tuned against one machine, published in case the meas
 useful to someone else. It assumes:
 
 - **Windows 10 2004 (19041) or newer.** WGC capture needs it; so does the uncapturable HUD.
-- **An AMD GPU. This has only ever been run on one, an RX 6950 XT.** Every profile encodes with
-  `hevc_amf`, and there is **no hardware detection and no automatic fallback** - on an NVIDIA or
-  Intel machine the profiles fail outright until you edit them. The capture side is
-  vendor-neutral (Windows.Graphics.Capture, a D3D11 video processor, both plain Direct3D), so
-  swapping `hevc_amf` for `hevc_nvenc` or `hevc_qsv` in `recorder.yaml` should be all it takes -
-  but "should" is the operative word: it is untested, and every measured number in this file
-  was taken on AMD and will not carry over.
-- **FFmpeg on PATH**, or `ffmpeg_path` set in the config. Built against gyan.dev 8.1.1.
+- **Tuned on an AMD GPU, an RX 6950 XT.** The measured profiles encode with `hevc_amf`. At
+  startup every encoder the profiles name is tested with a real three-frame encode, and if the
+  selected one does not work on this PC the recorder switches once to the first profile that
+  does - `wgc_nvenc`, `wgc_qsv`, then `wgc_x264` on the CPU - and says so in a notification.
+  Those three are reasonable starting points, **not** measured results: every number in this
+  file was taken on AMD and will not carry over.
+- **FFmpeg.** Looked for beside `recorder.exe`, then in an `ffmpeg` folder beside it, then on
+  PATH; `ffmpeg_path` overrides that. If none is found the tray offers to download one (~90 MB,
+  the gpl-shared build from [FFmpeg-Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds),
+  checksum-verified) into that `ffmpeg` folder. `recorder --download-ffmpeg` does the same
+  from a script.
 - **System audio via the `virtual-audio-capturer` DirectShow device**, which ships with
-  screen-capture-recorder. Microphones are deliberately out of scope.
+  screen-capture-recorder. It is a registered system component, not a file that can sit beside
+  the exe. If it is missing, the tray offers to install it: it downloads the installer from
+  GitHub (~58 MB), runs it silently, and Windows asks for admin rights once. The project
+  publishes no checksum, so the version (v0.13.3) and its SHA-256 are pinned in `AudioAddon`
+  and anything else is refused. The installer is unsigned, so Windows names an unknown
+  publisher. Say no and recordings still happen, **without sound**. That answer is remembered,
+  and the tray menu keeps offering the install. Microphones are deliberately out of scope.
+
+So sharing it is: send `recorder.exe`. On first run it asks where to save, offers to fetch
+FFmpeg, and picks an encoder the machine has. `recorder --check` shows what it found.
 
 The numbers throughout this file were measured on an RX 6950 XT at 3440x1440x60, mostly against
 Path of Exile 2. They are recorded because several of them are counter-intuitive and two of them

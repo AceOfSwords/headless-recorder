@@ -220,6 +220,57 @@ internal static class Native
     [DllImport("gdi32.dll")]
     public static extern IntPtr CreateBitmap(int w, int h, uint planes, uint bpp, IntPtr bits);
 
+    // ---- work area ----
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool SystemParametersInfoW(uint action, uint param, ref Win32.RECT rect, uint winIni);
+
+    public const uint SPI_GETWORKAREA = 0x30;
+
+    // ---- message box ----
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct MSGBOXPARAMSW
+    {
+        public uint cbSize;
+        public IntPtr hwndOwner;
+        public IntPtr hInstance;
+        public string lpszText;
+        public string lpszCaption;
+        public uint dwStyle;
+        public IntPtr lpszIcon;
+        public IntPtr dwContextHelpId;
+        public IntPtr lpfnMsgBoxCallback;
+        public uint dwLanguageId;
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern int MessageBoxIndirectW(ref MSGBOXPARAMSW p);
+
+    public const uint MB_YESNO = 0x4, MB_USERICON = 0x80, MB_SETFOREGROUND = 0x10000,
+                      MB_TOPMOST = 0x40000;
+    public static readonly IntPtr IDI_QUESTION = 32514;
+    public const int IDYES = 6;
+
+    /// <summary>
+    /// A Yes/No question that makes no sound. MessageBox plays the system sound belonging to
+    /// its icon; MB_USERICON plays none, so the stock question-mark icon is supplied that way
+    /// instead. A setup question from a quiet tray app should not arrive with a system alert.
+    /// </summary>
+    public static bool AskQuietly(IntPtr owner, string text, string caption)
+    {
+        var p = new MSGBOXPARAMSW
+        {
+            cbSize = (uint)Marshal.SizeOf<MSGBOXPARAMSW>(),
+            hwndOwner = owner,
+            lpszText = text,
+            lpszCaption = caption,
+            dwStyle = MB_YESNO | MB_USERICON | MB_SETFOREGROUND | MB_TOPMOST,
+            lpszIcon = IDI_QUESTION,
+        };
+        return MessageBoxIndirectW(ref p) == IDYES;
+    }
+
     // ---- menus ----
 
     [DllImport("user32.dll")] public static extern IntPtr CreatePopupMenu();
@@ -260,7 +311,7 @@ internal static class Native
 
     public const uint NIM_ADD = 0, NIM_MODIFY = 1, NIM_DELETE = 2;
     public const uint NIF_MESSAGE = 0x1, NIF_ICON = 0x2, NIF_TIP = 0x4, NIF_INFO = 0x10;
-    public const uint NIIF_WARNING = 0x2;
+    public const uint NIIF_INFO = 0x1, NIIF_WARNING = 0x2, NIIF_NOSOUND = 0x10;
 
     // ---- displays ----
 

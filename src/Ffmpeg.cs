@@ -111,15 +111,29 @@ internal static partial class Ffmpeg
         var vars = Placeholders(cfg, t);
         if (pixelFormat != null) vars["pixfmt"] = pixelFormat;
         var args = new List<string>(GlobalArgs);
-        foreach (var a in cfg.ProfileArgs(profileName))
+        foreach (var a in ProfileArgsForThisMachine(cfg, profileName))
             args.Add(Config.Expand(a, vars));
         args.Add(outputPath);
         return args;
     }
 
+    /// <summary>
+    /// The profile's argv minus any dshow audio input this PC does not have - see
+    /// MachineProbe. Without that the whole recording fails for want of its sound.
+    /// </summary>
+    private static List<string> ProfileArgsForThisMachine(Config cfg, string profileName)
+    {
+        var args = MachineProbe.AdaptArgs(cfg, cfg.ProfileArgs(profileName), out var missing);
+        if (missing != null)
+            Log.Write($"audio device '{missing}' is not installed; profile '{profileName}' " +
+                      "records without sound");
+        return args;
+    }
+
     private static ProcessStartInfo MakePsi(Config cfg, IEnumerable<string> args)
     {
-        var psi = new ProcessStartInfo(cfg.FfmpegPath)
+        var exe = FfmpegLocator.Resolve(cfg.FfmpegPath) ?? throw FfmpegLocator.NotFound(cfg.FfmpegPath);
+        var psi = new ProcessStartInfo(exe)
         {
             UseShellExecute = false,
             CreateNoWindow = true,
@@ -190,6 +204,14 @@ internal static partial class Ffmpeg
             };
             proc.OutputDataReceived += (_, _) => { };
             if (onExited != null) proc.Exited += onExited;
+
+            // The wait only makes sense when something opens BEFORE the pipe. If the pipe is
+            // input 0 - a profile with no audio, or one whose audio device is not installed
+            // here and was dropped - ffmpeg cannot print "Input #0" until it has read frames,
+            // and waiting for it would be exactly the deadlock described above.
+            int firstInput = args.IndexOf("-i");
+            if (firstInput >= 0 && firstInput + 1 < args.Count && args[firstInput + 1] == "-")
+                reading.Set();
 
             proc.Start();
             proc.BeginErrorReadLine();
@@ -312,7 +334,7 @@ internal static partial class Ffmpeg
         {
             var vars = Placeholders(cfg, probe);
             var args = new List<string>(GlobalArgs);
-            foreach (var a in cfg.ProfileArgs(profileName)) args.Add(Config.Expand(a, vars));
+            foreach (var a in ProfileArgsForThisMachine(cfg, profileName)) args.Add(Config.Expand(a, vars));
             args.Add("-t");
             args.Add("0.2");
             args.Add(tmp);
