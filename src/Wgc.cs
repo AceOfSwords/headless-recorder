@@ -242,8 +242,12 @@ internal sealed class WgcCapture : IDisposable
     /// A window target captures the window itself, so it keeps working when the window is
     /// moved or partly covered. Anything else captures the display and crops.
     /// </summary>
+    /// <param name="alignEven">
+    /// Round the crop to even offsets and sizes, which 4:2:0 video needs. Screenshots pass
+    /// false so an odd-sized window keeps its last pixel.
+    /// </param>
     public static WgcCapture Create(CaptureTarget t, bool drawMouse, bool wantNv12, double scale,
-                                    int targetFps)
+                                    int targetFps, bool alignEven = true)
     {
         if (!IsSupported())
             throw new NotSupportedException("Windows.Graphics.Capture is not available on this system");
@@ -255,7 +259,7 @@ internal sealed class WgcCapture : IDisposable
             cap._minFrameTicks = targetFps > 0
             ? (long)(System.Diagnostics.Stopwatch.Frequency * 0.8 / targetFps)
             : 0;
-        cap.ComInvoke(() => cap.Init(t, drawMouse, wantNv12, scale));
+        cap.ComInvoke(() => cap.Init(t, drawMouse, wantNv12, scale, alignEven));
             return cap;
         }
         catch
@@ -399,7 +403,7 @@ internal sealed class WgcCapture : IDisposable
         }
     }
 
-    private void Init(CaptureTarget t, bool drawMouse, bool wantNv12, double scale)
+    private void Init(CaptureTarget t, bool drawMouse, bool wantNv12, double scale, bool alignEven)
     {
         int hr = D3D11CreateDevice(IntPtr.Zero, D3D_DRIVER_TYPE_HARDWARE, IntPtr.Zero,
                                    D3D11_CREATE_DEVICE_BGRA_SUPPORT, IntPtr.Zero, 0,
@@ -440,10 +444,13 @@ internal sealed class WgcCapture : IDisposable
             : Rectangle.Intersect(t.Local, new Rectangle(0, 0, size.Width, size.Height));
 
         // 4:2:0 chroma needs even dimensions, and an odd offset shifts chroma siting.
-        _crop.X -= _crop.X & 1;
-        _crop.Y -= _crop.Y & 1;
-        _crop.Width -= _crop.Width & 1;
-        _crop.Height -= _crop.Height & 1;
+        if (alignEven)
+        {
+            _crop.X -= _crop.X & 1;
+            _crop.Y -= _crop.Y & 1;
+            _crop.Width -= _crop.Width & 1;
+            _crop.Height -= _crop.Height & 1;
+        }
 
         if (_crop.Width < 32 || _crop.Height < 32)
             throw new InvalidOperationException(

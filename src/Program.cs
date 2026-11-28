@@ -43,6 +43,16 @@ internal static class Program
             return 0;
         }
 
+        int shi = args.IndexOf("--screenshot-monitor");
+        if (shi >= 0)
+        {
+            int monitor = shi + 1 < args.Count && int.TryParse(args[shi + 1], out var m) ? m : 0;
+            EnsureConfig(cfgPath);
+            int rc = 0;
+            WithConsole(() => rc = ScreenshotMonitor(cfgPath, monitor));
+            return rc;
+        }
+
         int mi = args.IndexOf("--record-monitor");
         if (mi >= 0)
         {
@@ -157,6 +167,8 @@ internal static class Program
               recorder                          run in the tray (default)
               recorder --check                  validate config, list displays, dry-run profiles
               recorder --record-monitor N       record a whole display non-interactively
+              recorder --screenshot-monitor N   screenshot a whole display to the clipboard
+                                                (and the screenshots folder, if saving is on)
                        [--seconds S]            duration, default 5
               recorder --download-ffmpeg        fetch FFmpeg from GitHub beside the exe
               recorder --config <path>          use a specific recorder.yaml
@@ -242,17 +254,26 @@ internal static class Program
             Console.WriteLine($"  output dir : {Environment.ExpandEnvironmentVariables(cfg.Output.Directory)}");
             Console.WriteLine($"  filename   : {cfg.Output.Filename}");
             Console.WriteLine($"  container  : {cfg.Output.RecordExt} -> {cfg.Output.DeliverExt ?? "(no remux)"}");
-            cfg.Hotkeys.TryGetValue("capture", out var combo);
-            var hk = string.IsNullOrWhiteSpace(combo) ? "Ctrl+Shift+F9" : combo;
-            if (Hotkey.TryParse(hk, out uint hmods, out uint hvk, out var hkErr))
+            foreach (var (label, name, fallback) in new[]
+                     {
+                         ("hotkey     ", "capture", Config.DefaultCaptureHotkey),
+                         ("screenshot ", "screenshot", Config.DefaultScreenshotHotkey),
+                     })
             {
-                Console.WriteLine($"  hotkey     : {hk}  ->  vk=0x{hvk:X2} ({(Keys)hvk}), mods=0x{hmods:X}");
+                var hk = cfg.HotkeyFor(name, fallback);
+                if (Hotkey.TryParse(hk, out uint hmods, out uint hvk, out var hkErr))
+                {
+                    Console.WriteLine($"  {label}: {hk}  ->  vk=0x{hvk:X2} ({(Keys)hvk}), mods=0x{hmods:X}");
+                }
+                else
+                {
+                    Console.WriteLine($"  {label}: {hk}  ->  INVALID: {hkErr}");
+                    allOk = false;
+                }
             }
-            else
-            {
-                Console.WriteLine($"  hotkey     : {hk}  ->  INVALID: {hkErr}");
-                allOk = false;
-            }
+            Console.WriteLine($"  shots      : clipboard" + (cfg.Screenshot.Save
+                ? $" + {Environment.ExpandEnvironmentVariables(cfg.Screenshot.Directory)}"
+                : " only"));
         }
 
         Console.WriteLine();
@@ -363,6 +384,50 @@ internal static class Program
         Console.WriteLine($"log          : {Log.FilePath}");
         Console.WriteLine(allOk ? "RESULT: ok" : "RESULT: problems found");
         return allOk ? 0 : 1;
+    }
+
+    /// <summary>
+    /// The screenshot path without the overlay: capture, PNG, clipboard, file. The clipboard
+    /// needs a window to own it, so one is made for the purpose.
+    /// </summary>
+    private static int ScreenshotMonitor(string cfgPath, int monitorIndex)
+    {
+        var cfg = Config.Load(cfgPath, out var err);
+        if (err != null) { Console.WriteLine("config error: " + err); return 1; }
+
+        var mon = Monitors.ByIndex(monitorIndex);
+        var target = CaptureTarget.FromVirtualRect(mon.Bounds, "display" + mon.OutputIndex, "display", out var gerr);
+        if (target == null) { Console.WriteLine("cannot build capture target: " + gerr); return 1; }
+
+        try
+        {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var shot = Screenshot.Grab(target, cfg.Screenshot.DrawMouse);
+            long grabMs = sw.ElapsedMilliseconds;
+            var png = Png.FromBgra(shot);
+            Console.WriteLine($"captured {shot.Width}x{shot.Height} in {grabMs} ms, " +
+                              $"PNG {png.Length / 1024} KB in {sw.ElapsedMilliseconds - grabMs} ms");
+
+            using var owner = new MessageWindow();
+            Console.WriteLine(ClipboardImage.TrySet(owner.Handle, shot, png, out var clipErr)
+                ? "copied to the clipboard"
+                : "NOT copied: " + clipErr);
+
+            if (cfg.Screenshot.Save)
+            {
+                var dir = Path.GetFullPath(Environment.ExpandEnvironmentVariables(cfg.Screenshot.Directory));
+                Directory.CreateDirectory(dir);
+                var path = Path.Combine(dir, $"{DateTime.Now:yyyy-MM-dd_HHmmss}_cli.png");
+                File.WriteAllBytes(path, png);
+                Console.WriteLine("saved " + path);
+            }
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine("FAILED: " + ex.Message);
+            return 1;
+        }
     }
 
     private static int RecordMonitor(string cfgPath, int monitorIndex, int seconds)

@@ -51,6 +51,20 @@ Press **Ctrl+Shift+F9**:
 It knocks softly and the icon turns red. Press **Ctrl+Shift+F9** again to stop: a lower knock, and an MP4
 lands in your recordings folder, named like `2026-08-28_143210_Elden Ring.mp4`.
 
+### Screenshots
+
+Press **Ctrl+Shift+4** and select exactly as for a recording: click a window, drag a region,
+or click bare desktop for the whole display. Silently - no sound and no notification unless
+something fails - the image is on the clipboard, ready to paste. It is not saved anywhere unless you
+turn on **Save to folder too** in the tray's **Screenshots** submenu; then a PNG also lands in
+`Pictures\Screenshots`. The same submenu changes the folder and opens it.
+
+A window is captured as itself, through the same Windows.Graphics.Capture path recording uses,
+so whatever is covering part of it is not in the picture. The clipboard gets both a PNG, which
+browsers, Office and Discord take, and a plain bitmap for older programs such as Paint. The
+mouse pointer is left out unless `screenshot.draw_mouse` is on. The screenshot hotkey is
+ignored while recording, because the selection overlay would end up in the video.
+
 ## Configuration
 
 Everything lives in `recorder.yaml` next to the exe, and the exe writes it itself on first
@@ -174,6 +188,8 @@ recorder --check                     validate config, list displays, dry-run eve
 recorder --windows                   dump what the selector would offer for highlighting
 recorder --record-monitor 0          record a display non-interactively
          [--seconds 6]
+recorder --screenshot-monitor 0      screenshot a display to the clipboard (and folder)
+recorder --download-ffmpeg           fetch FFmpeg into the ffmpeg folder beside the exe
 recorder --config <path>             use a specific recorder.yaml
 ```
 

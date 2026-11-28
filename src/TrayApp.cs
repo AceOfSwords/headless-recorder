@@ -11,7 +11,15 @@ internal sealed partial class TrayApp : IDisposable
 
     private enum State { Idle, Selecting, Starting, Recording, Stopping }
 
-    private const int HotkeyId = 1;
+    private const int HotkeyId = 1, ScreenshotHotkeyId = 2;
+
+    /// <summary>
+    /// How long the selection overlay is given to leave the screen before a screenshot is
+    /// taken. It has closed by the time the capture starts, but DWM drops it from the
+    /// composited desktop on its next frame, and a display capture taken before that frame
+    /// would still have the dimmed overlay in it.
+    /// </summary>
+    private const int OverlayGoneMs = 120;
 
     private readonly string _cfgPath;
     private readonly MessageWindow _msg;
@@ -26,6 +34,8 @@ internal sealed partial class TrayApp : IDisposable
     private State _state = State.Idle;
     private RecordingSession? _session;
     private string _registeredHotkey = string.Empty;
+    private string _registeredShotHotkey = string.Empty;
+    private string? _lastScreenshot;
     private string? _lastOutput;
     private DateTime _lastCfgEvent = DateTime.MinValue;
     private Hud? _hud;
@@ -50,7 +60,11 @@ internal sealed partial class TrayApp : IDisposable
         _cfgPath = cfgPath;
 
         _msg = new MessageWindow();
-        _msg.HotkeyPressed += _ => OnHotkey();
+        _msg.HotkeyPressed += id =>
+        {
+            if (id == ScreenshotHotkeyId) OnScreenshotHotkey();
+            else OnHotkey();
+        };
         _msg.Message += OnTrayMessage;
 
         _cfg = Config.Load(_cfgPath, out _cfgError);
@@ -101,6 +115,7 @@ internal sealed partial class TrayApp : IDisposable
         // recorded, then change how it records, then the app itself.
         menu.Item(_state == State.Recording ? "Stop recording" : "Capture",
                   OnHotkey, enabled: _state is State.Idle or State.Recording);
+        menu.Item("Screenshot", OnScreenshotHotkey, enabled: _state == State.Idle);
         if (_ffmpegMissing)
             menu.Item(_downloading ? $"Downloading FFmpeg... {_downloadPct}%" : "Download FFmpeg...",
                       OfferFfmpegDownload, enabled: !_downloading);
@@ -111,6 +126,14 @@ internal sealed partial class TrayApp : IDisposable
         menu.Separator();
 
         menu.Item("Open recordings folder", OpenOutputFolder);
+
+        var shots = menu.Submenu("Screenshots");
+        shots.Item("Open screenshots folder", OpenScreenshotFolder);
+        shots.Item("Save to folder too  (always copied to clipboard)", ToggleScreenshotSave,
+                   isChecked: _cfg.Screenshot.Save);
+        var shotDir = Environment.ExpandEnvironmentVariables(_cfg.Screenshot.Directory);
+        shots.Item("Folder: " + Shorten(shotDir, 44), ChangeScreenshotFolder,
+                   enabled: _state == State.Idle);
         menu.Separator();
 
         var profiles = menu.Submenu($"Profile: {_cfg.Profile}");
@@ -281,14 +304,20 @@ internal sealed partial class TrayApp : IDisposable
 
     private void RegisterHotkeyFromConfig()
     {
-        _cfg.Hotkeys.TryGetValue("capture", out var combo);
-        if (string.IsNullOrWhiteSpace(combo)) combo = "Ctrl+Shift+F9";
-        if (combo == _registeredHotkey) return;
+        RegisterHotkey(HotkeyId, _cfg.HotkeyFor("capture", Config.DefaultCaptureHotkey),
+                       ref _registeredHotkey);
+        RegisterHotkey(ScreenshotHotkeyId, _cfg.HotkeyFor("screenshot", Config.DefaultScreenshotHotkey),
+                       ref _registeredShotHotkey);
+    }
 
-        if (_registeredHotkey.Length > 0)
+    private void RegisterHotkey(int id, string combo, ref string registered)
+    {
+        if (combo == registered) return;
+
+        if (registered.Length > 0)
         {
-            Win32.UnregisterHotKey(_msg.Handle, HotkeyId);
-            _registeredHotkey = string.Empty;
+            Win32.UnregisterHotKey(_msg.Handle, id);
+            registered = string.Empty;
         }
 
         if (!Hotkey.TryParse(combo, out uint mods, out uint vk, out var err))
@@ -297,13 +326,13 @@ internal sealed partial class TrayApp : IDisposable
             Sounds.Error();
             return;
         }
-        if (!Win32.RegisterHotKey(_msg.Handle, HotkeyId, mods, vk))
+        if (!Win32.RegisterHotKey(_msg.Handle, id, mods, vk))
         {
             Log.Write($"hotkey '{combo}' could not be registered - already taken by another app?");
             Sounds.Error();
             return;
         }
-        _registeredHotkey = combo;
+        registered = combo;
         Log.Write($"hotkey registered: {combo} (vk=0x{vk:X2}, mods=0x{mods:X})");
     }
 
@@ -366,6 +395,175 @@ internal sealed partial class TrayApp : IDisposable
             Sounds.Error();
             _state = State.Idle;
             UpdateTooltip();
+        }
+    }
+
+    // ---------- screenshots ----------
+
+    /// <summary>
+    /// Same selection as recording; the capture, encoding and saving run off the UI thread,
+    /// and only the clipboard - which belongs to the UI thread's window - comes back to it.
+    ///
+    /// Ignored while recording, on purpose: the selection overlay would be in the video.
+    ///
+    /// No sound ever, and no notification unless something failed: a screenshot is often
+    /// taken mid-conversation or mid-game, and the image turning up on the clipboard is all
+    /// the confirmation that is wanted.
+    /// </summary>
+    private void OnScreenshotHotkey()
+    {
+        if (_state != State.Idle)
+        {
+            if (_state == State.Recording)
+                Log.Write("screenshot ignored: recording, and the selection overlay would be in the video");
+            return;
+        }
+
+        _state = State.Selecting;
+        UpdateTooltip();
+        SelectorResult r;
+        try
+        {
+            var windows = WindowList.Snapshot();
+            using var overlay = new SelectorOverlay(_cfg, windows);
+            overlay.ShowModal();
+            r = overlay.Result;
+        }
+        catch (Exception ex)
+        {
+            Log.Write("screenshot selection failed: " + ex);
+            _state = State.Idle;
+            UpdateTooltip();
+            return;
+        }
+        if (r.Cancelled)
+        {
+            _state = State.Idle;
+            UpdateTooltip();
+            return;
+        }
+
+        var target = CaptureTarget.FromVirtualRect(r.VirtualRect, r.WindowTitle, r.Mode,
+                                                  out var geomErr, r.Hwnd);
+        if (target == null)
+        {
+            Log.Write("screenshot selection rejected: " + geomErr);
+            NotifyQuiet("Cannot take screenshot", geomErr ?? "invalid selection");
+            _state = State.Idle;
+            UpdateTooltip();
+            return;
+        }
+
+        _state = State.Starting;   // ignores both hotkeys until this one is finished
+        UpdateTooltip();
+        var cfg = _cfg;
+
+        Task.Run(() =>
+        {
+            Shot? shot = null;
+            byte[]? png = null;
+            string? saved = null;
+            Exception? error = null;
+            try
+            {
+                Thread.Sleep(OverlayGoneMs);
+                shot = Screenshot.Grab(target, cfg.Screenshot.DrawMouse);
+                png = Png.FromBgra(shot);
+                if (cfg.Screenshot.Save)
+                {
+                    saved = BuildOutputPath(cfg.Screenshot.Directory, cfg.Screenshot.Filename, "png", target);
+                    File.WriteAllBytes(saved, png);
+                }
+            }
+            catch (Exception ex) { error = ex; }
+
+            if (_msg.IsDisposed) return;
+            _msg.Post(() =>
+            {
+                _state = State.Idle;
+                UpdateTooltip();
+
+                if (error != null || shot == null || png == null)
+                {
+                    Log.Write("screenshot failed: " + error);
+                    NotifyQuiet("Screenshot failed", error?.Message ?? "no image");
+                    return;
+                }
+
+                bool copied = ClipboardImage.TrySet(_msg.Handle, shot, png, out var clipErr);
+                if (saved != null) _lastScreenshot = saved;
+                Log.Write($"screenshot {target.Mode} {shot.Width}x{shot.Height}" +
+                          (copied ? " copied" : " NOT copied: " + clipErr) +
+                          (saved != null ? " and saved to " + saved : string.Empty));
+
+                // Success says nothing at all; only a failure is worth interrupting for. A
+                // clipboard failure counts even when the file was saved, since the clipboard
+                // is where the user will go looking for it.
+                if (!copied)
+                    NotifyQuiet(saved != null ? "Screenshot saved, but not copied" : "Screenshot not copied",
+                                (clipErr ?? "the clipboard refused it") +
+                                (saved != null ? ". Saved as " + Path.GetFileName(saved) : string.Empty));
+            });
+        });
+    }
+
+    private void ToggleScreenshotSave()
+    {
+        bool next = !_cfg.Screenshot.Save;
+        if (Config.TrySetInFile(_cfgPath, "screenshot", "save", next ? "true" : "false", out var err))
+            Log.Write("screenshots: save to folder " + (next ? "on" : "off"));
+        else
+            NotifyQuiet("Could not change the setting", err ?? "unknown error");
+        // The file watcher reloads the config, as for every other change from the menu.
+    }
+
+    private void ChangeScreenshotFolder()
+    {
+        if (_state != State.Idle) return;
+        try
+        {
+            var current = Environment.ExpandEnvironmentVariables(_cfg.Screenshot.Directory);
+            var chosen = FolderPicker.Pick(
+                "Where should screenshots be saved?",
+                Directory.Exists(current)
+                    ? current
+                    : Environment.GetFolderPath(Environment.SpecialFolder.MyPictures),
+                _msg.Handle);
+            if (string.IsNullOrWhiteSpace(chosen)) return;
+
+            if (Config.TrySetInFile(_cfgPath, "screenshot", "directory",
+                                    $"\"{chosen.Replace('\\', '/')}\"", out var err))
+            {
+                try { Directory.CreateDirectory(chosen); } catch { }
+                Log.Write("screenshots folder set to " + chosen);
+            }
+            else
+            {
+                NotifyQuiet("Could not change folder", err ?? "unknown error");
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Write("folder dialog failed: " + ex.Message);
+        }
+    }
+
+    private void OpenScreenshotFolder()
+    {
+        try
+        {
+            if (_lastScreenshot != null && File.Exists(_lastScreenshot))
+            {
+                Process.Start("explorer.exe", $"/select,\"{Path.GetFullPath(_lastScreenshot)}\"");
+                return;
+            }
+            var dir = Path.GetFullPath(Environment.ExpandEnvironmentVariables(_cfg.Screenshot.Directory));
+            Directory.CreateDirectory(dir);
+            ShellOpen(dir);
+        }
+        catch (Exception ex)
+        {
+            Log.Write("could not open the screenshots folder: " + ex.Message);
         }
     }
 
@@ -758,7 +956,15 @@ internal sealed partial class TrayApp : IDisposable
         UpdateTooltip();
     }
 
-    private string ResolveOutputPath(CaptureTarget t)
+    private string ResolveOutputPath(CaptureTarget t) =>
+        BuildOutputPath(_cfg.Output.Directory, _cfg.Output.Filename, _cfg.Output.RecordExt, t);
+
+    /// <summary>
+    /// A fresh, normalised path from a filename template. Never an existing file: a clash -
+    /// two screenshots in one second, say - gets a -2, -3 suffix.
+    /// </summary>
+    private static string BuildOutputPath(string directory, string template, string extension,
+                                          CaptureTarget t)
     {
         var now = DateTime.Now;
         var vars = new Dictionary<string, string>
@@ -772,7 +978,7 @@ internal sealed partial class TrayApp : IDisposable
             ["monitor"] = t.OutputIndex.ToString(),
         };
 
-        var name = Config.Expand(_cfg.Output.Filename, vars);
+        var name = Config.Expand(template, vars);
 
         // An empty {window} would otherwise leave a dangling separator.
         name = SeparatorRunPattern().Replace(name, "_").Trim('_', '-', ' ');
@@ -780,10 +986,10 @@ internal sealed partial class TrayApp : IDisposable
 
         // Normalised here so every path that leaves this method is a real Windows path, and
         // the log, the HUD and Explorer all agree on how it is spelled.
-        var dir = Path.GetFullPath(Environment.ExpandEnvironmentVariables(_cfg.Output.Directory));
+        var dir = Path.GetFullPath(Environment.ExpandEnvironmentVariables(directory));
         Directory.CreateDirectory(dir);
 
-        var ext = "." + _cfg.Output.RecordExt.TrimStart('.');
+        var ext = "." + extension.TrimStart('.');
         var path = Path.Combine(dir, name + ext);
         for (int n = 2; File.Exists(path); n++)
             path = Path.Combine(dir, $"{name}-{n}{ext}");
@@ -1179,6 +1385,7 @@ internal sealed partial class TrayApp : IDisposable
         try
         {
             if (_registeredHotkey.Length > 0) Win32.UnregisterHotKey(_msg.Handle, HotkeyId);
+            if (_registeredShotHotkey.Length > 0) Win32.UnregisterHotKey(_msg.Handle, ScreenshotHotkeyId);
         }
         catch { }
 

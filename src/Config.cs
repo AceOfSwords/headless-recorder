@@ -50,6 +50,20 @@ internal sealed class HudCfg
     public int Width { get; set; } = 470;
 }
 
+/// <summary>
+/// Still captures. They always go to the clipboard; saving a PNG as well is off by default and
+/// one tick in the tray menu turns it on.
+/// </summary>
+internal sealed class ScreenshotCfg
+{
+    public bool Save { get; set; }
+    public string Directory { get; set; } = "%USERPROFILE%/Pictures/Screenshots";
+    public string Filename { get; set; } = "{date}_{time}_{window}";
+
+    /// <summary>Off by default: a pointer parked over the thing you wanted is the usual result.</summary>
+    public bool DrawMouse { get; set; }
+}
+
 internal sealed class SelectorCfg
 {
     public double Dim { get; set; } = 0.35;
@@ -113,7 +127,22 @@ internal sealed class Config
     public SelectorCfg Selector { get; set; } = new();
     public HudCfg Hud { get; set; } = new();
     public CaptureCfg Capture { get; set; } = new();
-    public Dictionary<string, string> Hotkeys { get; set; } = new() { ["capture"] = "Ctrl+Shift+F9" };
+    public ScreenshotCfg Screenshot { get; set; } = new();
+    public Dictionary<string, string> Hotkeys { get; set; } = new()
+    {
+        ["capture"] = DefaultCaptureHotkey,
+        ["screenshot"] = DefaultScreenshotHotkey,
+    };
+
+    public const string DefaultCaptureHotkey = "Ctrl+Shift+F9";
+    public const string DefaultScreenshotHotkey = "Ctrl+Shift+4";
+
+    /// <summary>
+    /// The combo for a hotkey, falling back to the built-in default when the config does not
+    /// name one - which a config written before screenshots existed never does.
+    /// </summary>
+    public string HotkeyFor(string name, string fallback) =>
+        Hotkeys.TryGetValue(name, out var combo) && !string.IsNullOrWhiteSpace(combo) ? combo : fallback;
     public string FfmpegPath { get; set; } = "ffmpeg";
     public string Profile { get; set; } = "wgc";
     public string? Finalize { get; set; } = "-i {in} -c copy -movflags +faststart {out}";
@@ -274,6 +303,66 @@ internal sealed class Config
             }
             error = "no 'directory:' line under 'output:' to change";
             return false;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message.Split('\n')[0];
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Sets one `key: value` under a top-level `section:`, by line edit like the setters above,
+    /// so every comment survives. A missing key is added under the section, and a missing
+    /// section is appended to the end of the file: a config written before the section existed
+    /// gets exactly the one setting that was changed, not a rewrite.
+    /// <paramref name="yamlValue"/> is written verbatim, so quote strings yourself.
+    /// </summary>
+    public static bool TrySetInFile(string path, string section, string key, string yamlValue,
+                                    out string? error)
+    {
+        error = null;
+        try
+        {
+            if (!File.Exists(path)) { error = "the config file no longer exists"; return false; }
+
+            var lines = File.ReadAllLines(path).ToList();
+            int sectionAt = lines.FindIndex(l => l.StartsWith(section + ":", StringComparison.Ordinal));
+            if (sectionAt < 0)
+            {
+                lines.Add(string.Empty);
+                lines.Add(section + ":");
+                lines.Add($"  {key}: {yamlValue}");
+            }
+            else
+            {
+                int end = sectionAt + 1;
+                while (end < lines.Count &&
+                       (lines[end].Length == 0 || char.IsWhiteSpace(lines[end][0]) || lines[end].StartsWith('#')))
+                    end++;
+
+                int keyAt = -1;
+                for (int i = sectionAt + 1; i < end; i++)
+                    if (lines[i].TrimStart().StartsWith(key + ":", StringComparison.Ordinal) &&
+                        lines[i].Length - lines[i].TrimStart().Length == 2)
+                    { keyAt = i; break; }
+
+                if (keyAt >= 0)
+                {
+                    int hash = lines[keyAt].IndexOf(" #", StringComparison.Ordinal);
+                    var trailing = hash >= 0 && !yamlValue.Contains('#') ? "   " + lines[keyAt][(hash + 1)..] : string.Empty;
+                    lines[keyAt] = $"  {key}: {yamlValue}{trailing}";
+                }
+                else
+                {
+                    lines.Insert(sectionAt + 1, $"  {key}: {yamlValue}");
+                }
+            }
+
+            var tmp = path + ".new";
+            File.WriteAllLines(tmp, lines);
+            File.Move(tmp, path, overwrite: true);
+            return true;
         }
         catch (Exception ex)
         {

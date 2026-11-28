@@ -85,6 +85,17 @@ selector:
 
 hotkeys:
   capture: "Ctrl+Shift+5"   # press to select, press again to stop
+  screenshot: "Ctrl+Shift+4"   # press to select; the image goes to the clipboard
+
+# Still captures, using the same selection as recording: click a window, drag a region, or
+# click bare desktop for the whole display. A window is captured as itself, even where
+# something else covers it. Every screenshot is copied to the clipboard; with save on, a PNG
+# is written as well. The tray menu toggles save and changes the folder.
+screenshot:
+  save: false
+  directory: "%USERPROFILE%/Pictures/Screenshots"
+  filename: "{date}_{time}_{window}"
+  draw_mouse: false
 
 # A bare name is looked for beside recorder.exe, then in the ffmpeg folder beside it (where the
 # tray offers to download one if none is found), then on PATH. A full path is used exactly.
