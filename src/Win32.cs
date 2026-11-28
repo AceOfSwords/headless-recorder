@@ -124,7 +124,6 @@ internal static class Win32
     public static extern bool GetMonitorInfoW(IntPtr hMonitor, ref MONITORINFOEX mi);
 
     // ---- misc ----
-    [DllImport("kernel32.dll")] public static extern bool Beep(uint freq, uint durationMs);
     [DllImport("kernel32.dll")] public static extern bool AttachConsole(int pid);
     [DllImport("kernel32.dll")] public static extern bool AllocConsole();
     [DllImport("user32.dll")] public static extern bool DestroyIcon(IntPtr hIcon);

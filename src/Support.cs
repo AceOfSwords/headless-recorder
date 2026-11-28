@@ -1,20 +1,87 @@
+using System.Runtime.InteropServices;
+
 namespace Recorder;
 
 /// <summary>
-/// Beep() blocks for its full duration, so every cue is fired off the calling thread to keep
-/// the hotkey response instant.
+/// The app's only feedback while it is headless, so they have to be easy to live with.
+///
+/// They used to be kernel32 Beep(): a raw square wave, harsh at any pitch. These are soft
+/// wooden knocks - a sine with one inharmonic overtone, like a marimba bar, a 4 ms attack and
+/// a fast exponential decay - synthesised once at startup and played as ordinary sounds, so
+/// they follow the system volume and output device. Higher means start, lower means stop;
+/// two falling knocks mean something went wrong.
 /// </summary>
 internal static class Sounds
 {
-    public static void Start() => Task.Run(() => Win32.Beep(1000, 70));
-    public static void Stop() => Task.Run(() => Win32.Beep(700, 70));
-    public static void ConfigOk() => Task.Run(() => Win32.Beep(1500, 35));
+    private static readonly Tone StartTone = Tone.Wood(0.25, (880, 0));
+    private static readonly Tone StopTone = Tone.Wood(0.25, (587, 0));
+    private static readonly Tone OkTone = Tone.Wood(0.15, (1175, 0));
+    private static readonly Tone ErrorTone = Tone.Wood(0.22, (440, 0), (330, 0.13));
 
-    public static void Error() => Task.Run(() =>
+    public static void Start() => StartTone.Play();
+    public static void Stop() => StopTone.Play();
+    public static void ConfigOk() => OkTone.Play();
+    public static void Error() => ErrorTone.Play();
+}
+
+/// <summary>A short synthesised sound held in memory as a WAV.</summary>
+internal sealed class Tone
+{
+    private const int Rate = 48000;
+    private const uint SND_ASYNC = 0x1, SND_NODEFAULT = 0x2, SND_MEMORY = 0x4;
+
+    [DllImport("winmm.dll")]
+    private static extern bool PlaySoundW(IntPtr sound, IntPtr module, uint flags);
+
+    // Pinned for the life of the process: PlaySound with SND_ASYNC reads the buffer while it
+    // plays, after the call has returned, so the GC must never move it.
+    private readonly IntPtr _wav;
+
+    private Tone(byte[] wav) => _wav = GCHandle.Alloc(wav, GCHandleType.Pinned).AddrOfPinnedObject();
+
+    /// <summary>Never blocks, never throws: a missing sound must not cost a recording.</summary>
+    public void Play()
     {
-        Win32.Beep(320, 150);
-        Win32.Beep(240, 220);
-    });
+        try { _ = PlaySoundW(_wav, IntPtr.Zero, SND_MEMORY | SND_ASYNC | SND_NODEFAULT); }
+        catch { }
+    }
+
+    /// <summary>One knock per (frequency, start time in seconds).</summary>
+    public static Tone Wood(double amplitude, params (double Freq, double At)[] knocks)
+    {
+        const double length = 0.22, attack = 0.004, decay = 22, fade = 0.01;
+        double total = knocks.Max(k => k.At) + length;
+        var samples = new short[(int)(Rate * total)];
+
+        for (int i = 0; i < samples.Length; i++)
+        {
+            double t = (double)i / Rate, v = 0;
+            foreach (var (freq, at) in knocks)
+            {
+                double x = t - at;
+                if (x < 0 || x > length) continue;
+                double env = Math.Min(1, x / attack) * Math.Exp(-x * decay)
+                             * Math.Min(1, (length - x) / fade);   // never end on a click
+                v += env * (Math.Sin(2 * Math.PI * freq * x)
+                            + 0.18 * Math.Sin(2 * Math.PI * freq * 2.76 * x));
+            }
+            samples[i] = (short)(Math.Clamp(v * amplitude, -1, 1) * short.MaxValue);
+        }
+        return new Tone(ToWav(samples));
+    }
+
+    private static byte[] ToWav(short[] samples)
+    {
+        int data = samples.Length * 2;
+        using var ms = new MemoryStream(44 + data);
+        using var w = new BinaryWriter(ms);
+        w.Write("RIFF"u8); w.Write(36 + data); w.Write("WAVE"u8);
+        w.Write("fmt "u8); w.Write(16); w.Write((short)1); w.Write((short)1);   // PCM, mono
+        w.Write(Rate); w.Write(Rate * 2); w.Write((short)2); w.Write((short)16);
+        w.Write("data"u8); w.Write(data);
+        foreach (var s in samples) w.Write(s);
+        return ms.ToArray();
+    }
 }
 
 internal static class Log
