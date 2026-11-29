@@ -84,6 +84,13 @@ internal static class Program
         // created the config, never got its chance. The config was silently back to defaults
         // and the one opportunity to ask had been spent by a process that could not ask.
         using var mutex = new Mutex(true, AppInfo.SingletonMutex, out bool isNew);
+        // Restart as administrator starts this copy before the old one has quit: wait for it to
+        // let go rather than exiting as a duplicate.
+        if (!isNew && args.Contains(AppInfo.RestartedArg))
+        {
+            try { isNew = mutex.WaitOne(15000); }
+            catch (AbandonedMutexException) { isNew = true; }   // it exited holding it: ours now
+        }
         if (!isNew || legacyRunning)
         {
             Log.Write(legacyRunning

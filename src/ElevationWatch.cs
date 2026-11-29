@@ -50,6 +50,8 @@ internal sealed class ElevationWatch : IDisposable
                                 0, 0, WINEVENT_OUTOFCONTEXT);
     }
 
+    public static bool SelfElevated => IsElevated(GetCurrentProcess()) == true;
+
     /// <summary>Null when this app is itself elevated: then every hotkey arrives anyway.</summary>
     public static ElevationWatch? Start()
     {
@@ -77,9 +79,9 @@ internal sealed class ElevationWatch : IDisposable
                 if (!_reported.Add(name)) return;
                 Log.Write(elevated == true
                     ? $"focus: {name} runs as administrator, so no hotkey reaches the recorder while " +
-                      "it has the focus. Run headless-recorder as administrator to record it."
+                      "it has the focus. Use Restart as administrator in the tray menu to record it."
                     : $"focus: {name} would not say whether it runs as administrator. If the hotkeys " +
-                      "do nothing while it has the focus, run headless-recorder as administrator.");
+                      "do nothing while it has the focus, use Restart as administrator in the tray menu.");
             }
             finally { CloseHandle(p); }
         }

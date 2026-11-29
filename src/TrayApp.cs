@@ -46,6 +46,9 @@ internal sealed partial class TrayApp : IDisposable
     private DateTime _lastCfgEvent = DateTime.MinValue;
     private Hud? _hud;
     private ElevationWatch? _elevationWatch;
+    private readonly HotkeyPoller _poller;
+    // When Windows last delivered each hotkey, to tell a blocked press from a normal one.
+    private readonly Dictionary<int, long> _lastDelivered = new();
 
     // Setup state for a PC that is not the one this was built on - see CheckSetup.
     private bool _ffmpegMissing;
@@ -69,13 +72,17 @@ internal sealed partial class TrayApp : IDisposable
         _msg = new MessageWindow();
         _msg.HotkeyPressed += id =>
         {
-            if (id == ScreenshotHotkeyId) OnScreenshotHotkey();
-            else if (id > RecordMonitorHotkeyBase && id <= RecordMonitorHotkeyBase + RecordMonitorHotkeys)
-                OnRecordMonitorHotkey(id - RecordMonitorHotkeyBase);
-            else OnHotkey();
+            _lastDelivered[id] = Environment.TickCount64;
+            DispatchHotkey(id);
         };
         _msg.Message += OnTrayMessage;
         _elevationWatch = ElevationWatch.Start();
+        // Created before the hotkeys are registered, which hand it their combinations.
+        _poller = new HotkeyPoller((id, downAt) =>
+            Task.Delay(HotkeyPoller.SettleMs).ContinueWith(_ =>
+            {
+                if (!_msg.IsDisposed) _msg.Post(() => OnPolledHotkey(id, downAt));
+            }, TaskScheduler.Default));
 
         _cfg = Config.Load(_cfgPath, out _cfgError);
 
@@ -202,6 +209,9 @@ internal sealed partial class TrayApp : IDisposable
 
         // ---- the app itself ----
         menu.Item("Start with Windows", ToggleStartup, isChecked: Startup.IsEnabled());
+        // For a game that runs as administrator, which no normal program's hotkey can reach.
+        if (!ElevationWatch.SelfElevated)
+            menu.Item("Restart as administrator", RestartElevated, enabled: idle);
         menu.Item("Edit config file", () => ShellOpen(_cfgPath));
         // Edits are picked up by the file watcher; this is only for when it could not start.
         if (_watcher == null)
@@ -393,6 +403,7 @@ internal sealed partial class TrayApp : IDisposable
         if (registered.Length > 0)
         {
             Win32.UnregisterHotKey(_msg.Handle, id);
+            _poller.Remove(id);
             registered = string.Empty;
         }
 
@@ -409,7 +420,31 @@ internal sealed partial class TrayApp : IDisposable
             return;
         }
         registered = combo;
+        _poller.Set(id, mods, vk);
         Log.Write($"hotkey registered: {combo} (vk=0x{vk:X2}, mods=0x{mods:X})");
+    }
+
+    private void DispatchHotkey(int id)
+    {
+        if (id == ScreenshotHotkeyId) OnScreenshotHotkey();
+        else if (id > RecordMonitorHotkeyBase && id <= RecordMonitorHotkeyBase + RecordMonitorHotkeys)
+            OnRecordMonitorHotkey(id - RecordMonitorHotkeyBase);
+        else OnHotkey();
+    }
+
+    /// <summary>
+    /// A combination the poller saw go down. If Windows delivered the hotkey around the same
+    /// moment, this is the same press seen twice and is dropped; if not, the focused program
+    /// blocked it, and it is acted on here instead.
+    /// </summary>
+    private void OnPolledHotkey(int id, long downAt)
+    {
+        if (_lastDelivered.TryGetValue(id, out var delivered) && Math.Abs(delivered - downAt) < 500)
+            return;
+        var fg = Win32.GetForegroundWindow();
+        Log.Write($"hotkey id {id} arrived only through polling: the focused window " +
+                  $"('{(fg == IntPtr.Zero ? "" : Win32.GetWindowTitle(fg))}') blocks hotkeys. Acting on it.");
+        DispatchHotkey(id);
     }
 
     private void OnHotkey()
@@ -1590,6 +1625,39 @@ internal sealed partial class TrayApp : IDisposable
 
     // ---------- shutdown ----------
 
+    /// <summary>
+    /// Starts an elevated copy (one Windows permission prompt) and quits, for a game that runs
+    /// as administrator. The new copy waits for this one to let go of the singleton. Declining
+    /// the prompt leaves this copy running as it was.
+    /// </summary>
+    private void RestartElevated()
+    {
+        if (_state != State.Idle || string.IsNullOrEmpty(Environment.ProcessPath)) return;
+        try
+        {
+            bool customConfig = !string.Equals(Path.GetFullPath(_cfgPath), Path.GetFullPath(Config.DefaultPath),
+                                               StringComparison.OrdinalIgnoreCase);
+            var psi = new ProcessStartInfo(Environment.ProcessPath)
+            {
+                UseShellExecute = true,
+                Verb = "runas",
+                Arguments = AppInfo.RestartedArg + (customConfig ? $" --config \"{_cfgPath}\"" : ""),
+            };
+            Process.Start(psi)?.Dispose();
+            Log.Write("restarting as administrator");
+            Quit();
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            Log.Write("restart as administrator: the permission prompt was declined");
+        }
+        catch (Exception ex)
+        {
+            Log.Write("restart as administrator failed: " + ex.Message);
+            Sounds.Error();
+        }
+    }
+
     private void Quit()
     {
         // Never leave a half-written container behind.
@@ -1622,6 +1690,7 @@ internal sealed partial class TrayApp : IDisposable
         try
         {
             _elevationWatch?.Dispose();
+            _poller.Dispose();
             if (_registeredHotkey.Length > 0) Win32.UnregisterHotKey(_msg.Handle, HotkeyId);
             if (_registeredShotHotkey.Length > 0) Win32.UnregisterHotKey(_msg.Handle, ScreenshotHotkeyId);
             for (int n = 1; n <= RecordMonitorHotkeys; n++)

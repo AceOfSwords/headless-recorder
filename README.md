@@ -92,7 +92,8 @@ Click the tray icon, left or right. Clicking it never starts a recording by itse
 - **Open recordings folder** - with the latest recording selected.
 - **Recording settings** - the folder, **Show cursor**, and the profile (see below).
 - **Screenshot settings** - the folder, **Show cursor**, and whether to save to the folder.
-- **Start with Windows**, **Edit config file**, **Show log**, **Quit**.
+- **Start with Windows**, **Restart as administrator** (for games that run as administrator),
+  **Edit config file**, **Show log**, **Quit**.
 
 If something needs attention, it gets its own item at the top, such as **Download FFmpeg...**
 or **Config error - show log**.
@@ -165,10 +166,13 @@ asks for the recordings folder once more), or copy the new parts over from a fre
 - **First look at the log**: **Show log** in the tray menu, or
   `%LOCALAPPDATA%\headless-recorder\headless-recorder.log`. Two low knocks always mean something is in it.
 - **`headless-recorder --check`** checks the settings, lists your displays and test-runs every profile.
-- **The hotkey does nothing in some windows.** Windows does not let a normal program's hotkeys
-  reach a program running as administrator. To fix it, start the recorder with Task Scheduler
-  instead of **Start with Windows**: trigger "At log on", action `headless-recorder.exe`, and tick
-  **Run with highest privileges**.
+- **The hotkeys do nothing in a game.** Many games switch off other programs' hotkeys while
+  they have the focus. The recorder notices and catches the keys anyway, and the log says
+  "arrived only through polling" when it had to. If they still do nothing, the game probably
+  runs as administrator, which no normal program's keys can reach; the log then names it.
+  Choose **Restart as administrator** in the tray menu (one Windows permission prompt). To have
+  it start that way with Windows, use Task Scheduler instead of **Start with Windows**: trigger
+  "At log on", action `headless-recorder.exe`, and tick **Run with highest privileges**.
 - **The video will not play on a phone or in Safari.** See [the catch](#choosing-a-profile)
   above.
 - **The readout turns amber (dropped frames).** The PC cannot keep up: record a smaller region,

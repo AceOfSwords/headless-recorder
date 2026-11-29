@@ -352,6 +352,7 @@ internal static partial class MachineProbe
     {
         var exe = FfmpegLocator.Resolve(cfg.FfmpegPath);
         if (exe == null) return;
+        bool newExe = false;
 
         lock (Gate)
         {
@@ -360,8 +361,10 @@ internal static partial class MachineProbe
             {
                 Encoders.Clear();
                 _probedExe = exe;
+                newExe = true;
             }
         }
+        if (newExe) Log.Write($"ffmpeg: {exe} - {FfmpegVersion(cfg)}");
 
         var wanted = cfg.Profiles.Keys
             .SelectMany(p => { try { return VideoEncoders(cfg.ProfileArgs(p)); } catch { return []; } })
@@ -371,9 +374,9 @@ internal static partial class MachineProbe
         foreach (var enc in wanted)
         {
             lock (Gate) { if (Encoders.ContainsKey(enc)) continue; }
-            bool works = TestEncoder(cfg, enc);
+            bool works = TestEncoder(cfg, enc, out var why);
             lock (Gate) Encoders[enc] = works;
-            Log.Write($"encoder {enc}: {(works ? "works" : "NOT AVAILABLE on this PC")}");
+            Log.Write($"encoder {enc}: " + (works ? "works" : "NOT AVAILABLE on this PC" + (why.Length > 0 ? " - ffmpeg said: " + why : "")));
         }
 
         var devices = ListAudioDevices(cfg);
@@ -485,23 +488,45 @@ internal static partial class MachineProbe
         return list;
     }
 
-    private static bool TestEncoder(Config cfg, string encoder)
+    /// <summary>
+    /// A real three-frame encode. 1280x720, not a token size: a field log showed hevc_amf on an
+    /// RX 9070 XT failing at 256x256 and 320x240 with only "NOT AVAILABLE" to show for it, and
+    /// whether that was the size, the card or the FFmpeg build could not be told apart. A
+    /// realistic size rules out the first, and <paramref name="why"/> carries FFmpeg's own
+    /// error lines into the log for the rest. nv12 is what the WGC path usually sends.
+    /// </summary>
+    private static bool TestEncoder(Config cfg, string encoder, out string why)
+    {
+        why = string.Empty;
+        try
+        {
+            var (ok, log) = Ffmpeg.RunToCompletion(cfg,
+            [
+                "-hide_banner", "-loglevel", "error",
+                "-f", "lavfi", "-i", "color=c=black:s=1280x720:r=30",
+                "-frames:v", "3", "-pix_fmt", "nv12", "-c:v", encoder, "-f", "null", "-",
+            ], 20000);
+            if (!ok)
+                why = string.Join(" | ", log.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                                            .Take(4));
+            return ok;
+        }
+        catch (Exception ex)
+        {
+            why = ex.Message.Split('\n')[0];
+            return false;
+        }
+    }
+
+    /// <summary>The first line of ffmpeg -version, which names the build and its date.</summary>
+    private static string FfmpegVersion(Config cfg)
     {
         try
         {
-            // 256x256 clears every vendor's minimum frame size; nv12 is what the WGC path sends.
-            var (ok, _) = Ffmpeg.RunToCompletion(cfg,
-            [
-                "-hide_banner", "-loglevel", "error",
-                "-f", "lavfi", "-i", "color=c=black:s=256x256:r=30",
-                "-frames:v", "3", "-pix_fmt", "nv12", "-c:v", encoder, "-f", "null", "-",
-            ], 20000);
-            return ok;
+            var (_, log) = Ffmpeg.RunToCompletion(cfg, ["-hide_banner", "-version"], 10000);
+            return log.Split('\n', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault()?.Trim() ?? "version unknown";
         }
-        catch
-        {
-            return false;
-        }
+        catch { return "version unknown"; }
     }
 
     /// <summary>Installed dshow audio device names, or null if they could not be listed.</summary>

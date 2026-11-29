@@ -16,6 +16,8 @@ internal static class AppInfo
     public static string DataDir => Path.Combine(LocalAppData, Name);
     public static string ConfigFileName => Name + ".yaml";
     public const string SingletonMutex = @"Local\" + Name + "-tray-singleton";
+    /// <summary>Passed by Restart as administrator to the copy it starts.</summary>
+    public const string RestartedArg = "--restarted";
     public const string LegacySingletonMutex = @"Local\" + LegacyName + "-tray-singleton";
 
     private static string LocalAppData =>
