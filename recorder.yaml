@@ -183,9 +183,24 @@ finalize_overrides:
 #        headroom, or capturing a tighter region, raises the ceiling.
 #      - The container ALWAYS reports the target rate. It tells you nothing about real
 #        content rate; measure with dup_frames=0 and count frames.
-#  * The dshow audio input MUST come before ddagrab. ffmpeg opens inputs in order and the
-#    dshow device takes ~1.6s; with ddagrab first its clock runs during that window and a
-#    6s capture measured 257 frames instead of 360.
+#  * A dshow audio input, if you use one, MUST come before ddagrab. ffmpeg opens inputs in
+#    order and the dshow device takes ~1.6s; with ddagrab first its clock runs during that
+#    window and a 6s capture measured 257 frames instead of 360. The {audio} pipe opens at
+#    once, so it goes after the video like everywhere else.
+#
+# SOUND. {audio} is system audio, captured by the recorder itself (WASAPI loopback, nothing
+# to install) and handed over as raw float PCM on a named pipe; {arate} and {achannels} are
+# its format, normally 48000 and 2. Its timing starts at the first video frame, so the two
+# line up. If there is no playback device the input is dropped and the recording goes ahead
+# without sound. The old  -f dshow -i audio=virtual-audio-capturer  still works in a profile
+# of your own, but it drops sound whenever ffmpeg falls behind on reading it - after about
+# ten seconds it loses a quarter to a half of every second, which plays as audio that speeds
+# up. The pipe never drops; that is why it replaced it.
+#
+# -probesize 32 on the audio input is REQUIRED. ffmpeg opens its inputs one after another,
+# and without it spends ~4s "analysing" a raw audio stream it has already been told
+# everything about - reading no video meanwhile. The capture's queue overflowed and a 25s
+# test dropped 117 frames, all in the first 4.3s; with it, none.
 # =======================================================================================
 profiles:
 
@@ -201,10 +216,12 @@ profiles:
   # Because stdin carries video, the graceful stop cannot write "q" there. Stopping closes the
   # pipe instead and ffmpeg finalises on EOF; the recorder handles this automatically.
   #
-  # -shortest is REQUIRED here, not decoration. EOF on the video pipe does not end the dshow
-  # audio input, which never ends by itself, so without it ffmpeg keeps encoding silence for
-  # the full stop timeout and is then killed - a stop that appears to do nothing, and a
-  # truncated tail. -shortest ends the output when the video stream does.
+  # No -shortest. Both pipes are ours and both close at stop, so ffmpeg sees each input end.
+  # -shortest would only cut a recording short: with -fps_mode vfr a static window can go
+  # seconds between frames, and it ended the file at the last one. (A dshow audio input
+  # never ends by itself, so a profile that uses one DOES need -shortest back.)
+  #
+  # -ac 2 downmixes to stereo if the playback device is surround; on stereo it does nothing.
   #
   # {pixfmt} is filled in from capture.pixel_format above, but from what the recorder is
   # ACTUALLY sending - if the GPU converter could not start it falls back to bgra and the
@@ -223,24 +240,24 @@ profiles:
   # fidelity than the content can show; cqp26 scores 96.4 for 138 MB. Everything below cqp26
   # starts losing visible detail in motion.
   wgc: >-
-    -f dshow -i audio=virtual-audio-capturer
     -f rawvideo -pixel_format {pixfmt} -video_size {w}x{h} -framerate {fps}
     -use_wallclock_as_timestamps 1 -i -
+    -f f32le -ar {arate} -ac {achannels} -probesize 32 -i {audio}
     -vf setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=pc
     -c:v hevc_amf -usage transcoding -quality quality -rc cqp -qp_i 26 -qp_p 26 -bf 0 -g 120
     -fps_mode vfr
-    -c:a aac -b:a 192k -shortest
+    -c:a aac -b:a 192k -ac 2
 
   # Same path, cqp30: about 78 MB per 30s at 3440x1440, VMAF 88.9. Visibly softer in heavy
   # motion. For long sessions where the file size matters more than the detail.
   wgc_small: >-
-    -f dshow -i audio=virtual-audio-capturer
     -f rawvideo -pixel_format {pixfmt} -video_size {w}x{h} -framerate {fps}
     -use_wallclock_as_timestamps 1 -i -
+    -f f32le -ar {arate} -ac {achannels} -probesize 32 -i {audio}
     -vf setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=pc
     -c:v hevc_amf -usage transcoding -quality quality -rc cqp -qp_i 30 -qp_p 30 -bf 0 -g 120
     -fps_mode vfr
-    -c:a aac -b:a 192k -shortest
+    -c:a aac -b:a 192k -ac 2
 
   # ---------------------------------------------------------------------------------------
   # OTHER GPUs. Everything above encodes with hevc_amf and simply fails without an AMD card.
@@ -255,40 +272,40 @@ profiles:
   # a QP on one vendor's encoder is not the same picture as the same QP on another's. They
   # are reasonable starting points, not tuned results.
   #
-  # As everywhere else, an audio device that is not installed is dropped from the argv at
-  # run time, so these still record - without sound - when virtual-audio-capturer is missing.
+  # As everywhere else, the {audio} input is dropped from the argv at run time if there is no
+  # playback device to capture, so these still record - without sound - on a PC with none.
   # ---------------------------------------------------------------------------------------
 
   # NVIDIA. constqp is NVENC's CQP; p4 is its middle preset.
   wgc_nvenc: >-
-    -f dshow -i audio=virtual-audio-capturer
     -f rawvideo -pixel_format {pixfmt} -video_size {w}x{h} -framerate {fps}
     -use_wallclock_as_timestamps 1 -i -
+    -f f32le -ar {arate} -ac {achannels} -probesize 32 -i {audio}
     -vf setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=pc
     -c:v hevc_nvenc -preset p4 -tune hq -rc constqp -qp 26 -bf 0 -g 120
     -fps_mode vfr
-    -c:a aac -b:a 192k -shortest
+    -c:a aac -b:a 192k -ac 2
 
   # Intel Quick Sync. global_quality without -q selects ICQ, QSV's constant-quality mode.
   wgc_qsv: >-
-    -f dshow -i audio=virtual-audio-capturer
     -f rawvideo -pixel_format {pixfmt} -video_size {w}x{h} -framerate {fps}
     -use_wallclock_as_timestamps 1 -i -
+    -f f32le -ar {arate} -ac {achannels} -probesize 32 -i {audio}
     -vf setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=pc
     -c:v hevc_qsv -preset medium -global_quality 26 -g 120
     -fps_mode vfr
-    -c:a aac -b:a 192k -shortest
+    -c:a aac -b:a 192k -ac 2
 
   # No usable GPU encoder at all. x264 on the CPU: works everywhere, costs several cores at
   # high resolutions - drag a smaller region if frames drop. H.264, so no hvc1 finalize tag.
   wgc_x264: >-
-    -f dshow -i audio=virtual-audio-capturer
     -f rawvideo -pixel_format {pixfmt} -video_size {w}x{h} -framerate {fps}
     -use_wallclock_as_timestamps 1 -i -
+    -f f32le -ar {arate} -ac {achannels} -probesize 32 -i {audio}
     -vf setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=pc
     -c:v libx264 -preset veryfast -crf 23 -pix_fmt yuv420p -g 120
     -fps_mode vfr
-    -c:a aac -b:a 192k -shortest
+    -c:a aac -b:a 192k -ac 2
 
   # ---------------------------------------------------------------------------------------
   # DDAGRAB FALLBACK. Two reasons this still exists.
@@ -306,10 +323,10 @@ profiles:
   # dup_frames=0 matters: ddagrab's default MANUFACTURES frames to hit the target rate.
   # ---------------------------------------------------------------------------------------
   ddagrab_fallback: >-
-    -f dshow -i audio=virtual-audio-capturer
     -f lavfi
     -i ddagrab=output_idx={monitor}:framerate={fps}:video_size={w}x{h}:offset_x={x}:offset_y={y}:draw_mouse=1:dup_frames=0
+    -f f32le -ar {arate} -ac {achannels} -probesize 32 -i {audio}
     -vf hwdownload,format=bgra,setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=pc
     -c:v hevc_amf -usage transcoding -quality quality -rc cqp -qp_i 26 -qp_p 26 -bf 0 -g 120
     -fps_mode vfr
-    -c:a aac -b:a 192k
+    -c:a aac -b:a 192k -ac 2

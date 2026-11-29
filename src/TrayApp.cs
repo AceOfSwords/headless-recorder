@@ -821,6 +821,7 @@ internal sealed partial class TrayApp : IDisposable
             // device and its threads, until the process exits.
             try { s.Wgc?.StopAndClosePipe(); } catch { }
             try { s.Wgc?.Dispose(); } catch { }
+            try { s.Audio?.Dispose(); } catch { }
             CloseHud();
 
             int code = -1;
@@ -1007,6 +1008,11 @@ internal sealed partial class TrayApp : IDisposable
         // counting frames - happens after capture has already ended, and used to run before
         // any feedback at all, so a stop that had in fact worked instantly felt like a stop
         // that had been ignored. FinishStop still reports failures.
+        //
+        // System audio ends first, so the knock is not in the recording. It takes a few ms:
+        // the capture thread fills the timeline to this moment and stops. (A dshow profile
+        // keeps capturing until ffmpeg stops, so there the knock can still reach the tail.)
+        s.Audio?.StopCapture();
         Sounds.Stop();
 
         var cfg = _cfg;

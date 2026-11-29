@@ -304,8 +304,17 @@ internal static class Program
             Console.WriteLine("encoders     : (a real test encode, not ffmpeg -encoders)");
             foreach (var e in encoders)
                 Console.WriteLine($"  {e,-14} {(MachineProbe.EncoderWorks(e) == true ? "works" : "not available on this PC")}");
-            var missingAudio = MachineProbe.MissingAudioDevice(cfg, cfg.Profile);
-            Console.WriteLine($"audio        : {(missingAudio == null ? "ok" : $"'{missingAudio}' is not installed; recording without sound")}");
+            if (Ffmpeg.UsesAudioPipe(cfg.ProfileArgs(cfg.Profile)))
+            {
+                // Opens the playback device for a moment, exactly as a recording would.
+                var audioErr = SystemAudio.Probe(out var audioDesc);
+                Console.WriteLine($"audio        : {(audioErr == null ? "system sound, " + audioDesc : $"cannot capture ({audioErr}); recording without sound")}");
+            }
+            else
+            {
+                var missingAudio = MachineProbe.MissingAudioDevice(cfg, cfg.Profile);
+                Console.WriteLine($"audio        : {(missingAudio == null ? "ok (dshow)" : $"'{missingAudio}' is not installed; recording without sound")}");
+            }
         }
 
         Console.WriteLine();
@@ -370,7 +379,7 @@ internal static class Program
             var probe = new CaptureTarget(0, new Rectangle(0, 0, 1920, 1080), "Example", "region");
             try
             {
-                var built = Ffmpeg.BuildArgs(cfg, cfg.Profile, probe, "<output>");
+                var built = Ffmpeg.BuildArgs(cfg, cfg.Profile, probe, "<output>", forDisplay: true);
                 Console.WriteLine("  " + Ffmpeg.ArgsToDisplayString(built));
             }
             catch (Exception ex)

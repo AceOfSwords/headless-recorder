@@ -65,6 +65,9 @@ internal sealed class RecordingSession
     /// <summary>Set only on the WGC backend, where we feed ffmpeg instead of it capturing.</summary>
     public WgcCapture? Wgc { get; set; }
 
+    /// <summary>Set when the profile takes its sound from {audio}, our loopback pipe.</summary>
+    public SystemAudio? Audio { get; set; }
+
     private readonly Queue<string> _stderr = new();
     private readonly Lock _lock = new();
 
@@ -106,15 +109,92 @@ internal static partial class Ffmpeg
     };
 
     public static List<string> BuildArgs(Config cfg, string profileName, CaptureTarget t,
-                                        string outputPath, string? pixelFormat = null)
+                                        string outputPath, string? pixelFormat = null,
+                                        SystemAudio? audio = null, bool forDisplay = false)
     {
         var vars = Placeholders(cfg, t);
         if (pixelFormat != null) vars["pixfmt"] = pixelFormat;
+        if (forDisplay && audio == null)
+        {
+            // --check shows the argv a recording would get, audio input included.
+            vars["audio"] = "<audio pipe>";
+            vars["arate"] = "48000";
+            vars["achannels"] = "2";
+        }
         var args = new List<string>(GlobalArgs);
-        foreach (var a in ProfileArgsForThisMachine(cfg, profileName))
-            args.Add(Config.Expand(a, vars));
+        args.AddRange(ExpandProfile(cfg, profileName, vars, audio, keepAudioInput: forDisplay));
         args.Add(outputPath);
         return args;
+    }
+
+    /// <summary>
+    /// The profile's argv with every placeholder filled in. {audio}, {arate} and {achannels}
+    /// come from the running SystemAudio; with none - no playback device, or it would not
+    /// open - the {audio} input is removed and the recording goes ahead without sound, the
+    /// same rule as for a dshow device that is not installed.
+    /// </summary>
+    private static List<string> ExpandProfile(Config cfg, string profileName,
+                                              Dictionary<string, string> vars, SystemAudio? audio,
+                                              bool keepAudioInput = false)
+    {
+        var raw = ProfileArgsForThisMachine(cfg, profileName);
+        if (audio != null)
+        {
+            vars["audio"] = audio.PipePath;
+            vars["arate"] = audio.SampleRate.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            vars["achannels"] = audio.Channels.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+        else if (!keepAudioInput && UsesAudioPipe(raw))
+        {
+            raw = WithoutInput(raw, a => a.Contains("{audio}", StringComparison.Ordinal));
+        }
+        return raw.Select(a => Config.Expand(a, vars)).ToList();
+    }
+
+    /// <summary>True if the profile takes its sound from our loopback pipe.</summary>
+    public static bool UsesAudioPipe(IEnumerable<string> rawArgs) =>
+        rawArgs.Any(a => a.Contains("{audio}", StringComparison.Ordinal));
+
+    /// <summary>
+    /// The argv without the input whose -i value matches, and without that input's own options
+    /// (everything since the previous input's -i), so nothing is left dangling.
+    /// </summary>
+    private static List<string> WithoutInput(List<string> args, Func<string, bool> isTarget)
+    {
+        var result = new List<string>(args.Count);
+        int inputStart = 0;
+        for (int i = 0; i < args.Count; i++)
+        {
+            if (args[i] == "-i" && i + 1 < args.Count)
+            {
+                if (isTarget(args[i + 1]))
+                    result.RemoveRange(result.Count - (i - inputStart), i - inputStart);
+                else
+                {
+                    result.Add(args[i]);
+                    result.Add(args[i + 1]);
+                }
+                i++;
+                inputStart = i + 1;
+                continue;
+            }
+            result.Add(args[i]);
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// Starts loopback capture if the profile wants it. A failure is logged and means no sound,
+    /// never no recording.
+    /// </summary>
+    private static SystemAudio? OpenAudio(Config cfg, string profileName, bool zeroOnConnect)
+    {
+        if (!UsesAudioPipe(cfg.ProfileArgs(profileName))) return null;
+        var audio = SystemAudio.TryStart(zeroOnConnect, out var err);
+        Log.Write(audio != null
+            ? $"audio: capturing system sound, {audio.Description}"
+            : $"audio: cannot capture system sound ({err}); recording without sound");
+        return audio;
     }
 
     /// <summary>
@@ -165,12 +245,17 @@ internal static partial class Ffmpeg
         var cap = WgcCapture.Create(t, cfg.Capture.DrawMouse,
                                     cfg.Capture.WantNv12, cfg.Capture.EffectiveScale,
                                     cfg.Capture.Fps);
+        SystemAudio? audio = null;
         try
         {
+            audio = OpenAudio(cfg, profileName, zeroOnConnect: false);
+            // Video time zero is when ffmpeg read the first frame; audio starts its clock there.
+            if (audio != null) cap.FirstFrameWritten += audio.SetTimeZero;
+
             var effective = t with { Local = new Rectangle(0, 0, cap.Width, cap.Height) };
             // cap.PixelFormat, not the config: if the GPU converter failed we fell back to
             // bgra, and ffmpeg must be told what is really coming down the pipe.
-            var args = BuildArgs(cfg, profileName, effective, outputPath, cap.PixelFormat);
+            var args = BuildArgs(cfg, profileName, effective, outputPath, cap.PixelFormat, audio);
             var proc = new Process { StartInfo = MakePsi(cfg, args), EnableRaisingEvents = true };
 
             var session = new RecordingSession
@@ -181,6 +266,7 @@ internal static partial class Ffmpeg
                 Target = effective,
                 Args = args,
                 Wgc = cap,
+                Audio = audio,
             };
 
             // ffmpeg opens its inputs in order and the dshow audio device takes ~1.6s. If we
@@ -245,6 +331,7 @@ internal static partial class Ffmpeg
         }
         catch
         {
+            audio?.Dispose();
             cap.Dispose();
             throw;
         }
@@ -253,7 +340,10 @@ internal static partial class Ffmpeg
     private static RecordingSession StartDdagrab(Config cfg, string profileName, CaptureTarget t,
                                                  string outputPath, EventHandler? onExited)
     {
-        var args = BuildArgs(cfg, profileName, t, outputPath);
+        // ffmpeg captures the video itself here, so there is no first frame of ours to start
+        // the audio clock on; it starts when ffmpeg opens the pipe instead.
+        var audio = OpenAudio(cfg, profileName, zeroOnConnect: true);
+        var args = BuildArgs(cfg, profileName, t, outputPath, audio: audio);
         var proc = new Process { StartInfo = MakePsi(cfg, args), EnableRaisingEvents = true };
 
         var session = new RecordingSession
@@ -263,6 +353,7 @@ internal static partial class Ffmpeg
             ProfileName = profileName,
             Target = t,
             Args = args,
+            Audio = audio,
         };
 
         proc.ErrorDataReceived += (_, e) => { if (e.Data != null) session.AppendStderr(e.Data); };
@@ -271,7 +362,16 @@ internal static partial class Ffmpeg
         // Subscribed before Start so a process that dies immediately still reports it.
         if (onExited != null) proc.Exited += onExited;
 
-        proc.Start();
+        try
+        {
+            proc.Start();
+        }
+        catch
+        {
+            audio?.Dispose();
+            proc.Dispose();
+            throw;
+        }
         proc.BeginErrorReadLine();
         proc.BeginOutputReadLine();
         return session;
@@ -289,6 +389,11 @@ internal static partial class Ffmpeg
     {
         try
         {
+            // Audio first, and it may already have stopped: the tray ends it before the stop
+            // knock. Its pipe closes once ffmpeg has read what is queued, which with no
+            // -shortest is the other half of what lets ffmpeg finish.
+            s.Audio?.StopCapture();
+
             if (s.Wgc != null)
             {
                 // stdin is the video pipe here, so "q" would be interpreted as pixels. Stopping
@@ -327,6 +432,11 @@ internal static partial class Ffmpeg
         }
         finally
         {
+            if (s.Audio != null)
+            {
+                Log.Write(s.Audio.StatsLine());
+                try { s.Audio.Dispose(); } catch { }
+            }
             try { s.Wgc?.Dispose(); } catch { }
             // Process handle, three redirected pipes and the exit-wait registration: left to
             // the finalizer, which on an idle tray app may not run for a long time.
@@ -344,11 +454,14 @@ internal static partial class Ffmpeg
         var probe = new CaptureTarget(mon.OutputIndex, new Rectangle(0, 0, 320, 240), "probe", "probe");
         var tmp = Path.Combine(Path.GetTempPath(),
                                $"recorder-probe-{Guid.NewGuid():N}.{cfg.Output.RecordExt}");
+        // Silence, not the sound card: this checks the argv, and must not fail - or capture
+        // whatever is playing - because of the audio device.
+        SystemAudio? audio = UsesAudioPipe(cfg.ProfileArgs(profileName)) ? SystemAudio.StartSilence() : null;
         try
         {
             var vars = Placeholders(cfg, probe);
             var args = new List<string>(GlobalArgs);
-            foreach (var a in ProfileArgsForThisMachine(cfg, profileName)) args.Add(Config.Expand(a, vars));
+            args.AddRange(ExpandProfile(cfg, profileName, vars, audio));
             args.Add("-t");
             args.Add("0.2");
             args.Add(tmp);
@@ -371,6 +484,7 @@ internal static partial class Ffmpeg
         }
         finally
         {
+            audio?.Dispose();
             try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
         }
     }

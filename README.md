@@ -20,14 +20,17 @@ useful to someone else. It assumes:
   the gpl-shared build from [FFmpeg-Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds),
   checksum-verified) into that `ffmpeg` folder. `recorder --download-ffmpeg` does the same
   from a script.
-- **System audio via the `virtual-audio-capturer` DirectShow device**, which ships with
-  screen-capture-recorder. It is a registered system component, not a file that can sit beside
-  the exe. If it is missing, the tray offers to install it: it downloads the installer from
-  GitHub (~58 MB), runs it silently, and Windows asks for admin rights once. The project
-  publishes no checksum, so the version (v0.13.3) and its SHA-256 are pinned in `AudioAddon`
-  and anything else is refused. The installer is unsigned, so Windows names an unknown
-  publisher. Say no and recordings still happen, **without sound**. That answer is remembered,
-  and the tray menu keeps offering the install. Microphones are deliberately out of scope.
+- **System audio, captured by the recorder itself.** Whatever the default playback device is
+  playing is recorded with Windows' own loopback capture (WASAPI) and handed to FFmpeg on a
+  named pipe, so there is nothing to install for sound. On a PC with no playback device the
+  recording goes ahead without it. Microphones are deliberately out of scope.
+
+  Configs written before this used the `virtual-audio-capturer` DirectShow device from
+  screen-capture-recorder, and still work. For those only, the tray offers to install it if it
+  is missing (a pinned, checksum-verified 58 MB installer, an admin prompt, an unsigned-publisher
+  warning). That device drops sound whenever FFmpeg falls behind on reading it - see
+  [the audio notes](#system-audio) - so deleting an old `recorder.yaml` to get the current
+  profiles is worth it.
 
 So sharing it is: send `recorder.exe`. On first run it asks where to save, offers to fetch
 FFmpeg, and picks an encoder the machine has. `recorder --check` shows what it found.
@@ -92,7 +95,8 @@ Left- or right-click the tray icon. Clicking it never starts a recording by itse
   the PC opens `.yaml` files. Saving it is enough: the file is watched and reloaded.
 
 When something needs attention, it gets an item of its own: **Config error - show log** at the
-very top, and **Download FFmpeg...** or **Install sound add-on...** just under the two actions.
+very top, and **Download FFmpeg...** just under the two actions (or **Install sound add-on...**,
+for an old config that still uses the dshow audio device).
 
 ## Configuration
 
@@ -157,9 +161,12 @@ Two things to know when testing it:
   Windows 11 22000+), so it may show at the frame edges. The log says when this applies.
 - Timing comes from `-use_wallclock_as_timestamps 1`. If playback speed looks wrong, set
   `-fps_mode cfr` in a copy of the profile - but only if delivery holds at `capture.fps`.
-- `-shortest` is required on these profiles. EOF on the video pipe does not end the dshow audio
-  input, which never ends by itself, so without it ffmpeg keeps encoding after the stop and has
-  to be killed.
+- No `-shortest`: both pipes are the recorder's and both close at stop, so FFmpeg sees each
+  input end. (A profile that still uses the dshow audio device needs it back, because that
+  device never ends by itself.)
+- `-probesize 32` on the audio input is required. Without it FFmpeg spends ~4s analysing the
+  raw audio stream before reading any video, and the capture queue overflows: a 25s test
+  dropped 117 frames, all in the first 4.3s. With it, none.
 
 After every recording the log reports the **real** frame rate, counted from the finished file:
 
@@ -235,8 +242,33 @@ State is an explicit machine (Idle → Selecting → Starting → Recording → 
 "is the process alive". If FFmpeg dies mid-recording you get the two low error knocks, a balloon, and
 the argv plus stderr tail in `%LOCALAPPDATA%\recorder\recorder.log`.
 
-Audio is system audio only, via the `virtual-audio-capturer` dshow device. Microphones are
-deliberately out of scope.
+### System audio
+
+System audio only; microphones are deliberately out of scope. It is captured in-process with
+WASAPI loopback (48 kHz float stereo, Windows converting whatever the device runs at) and
+written to FFmpeg as raw PCM on a named pipe, the `{audio}` input in the profiles.
+
+It replaced the `virtual-audio-capturer` dshow device because of a bug that device could not
+avoid. FFmpeg 7 keeps its inputs within ~100 ms of each other and stops reading whichever runs
+ahead, and x264's lookahead, or a static window producing a frame every few seconds, keeps the
+video behind. The dshow device buffers ~15s and starts dropping at 62% full, so after about ten
+seconds a recording lost a quarter to half of every second, which plays as audio that speeds
+up. Reproduced on its own with FFmpeg: audio alone, nothing lost; plus a video pipe into x264,
+4-7s lost per 20-50s. The pipe never drops - the stall now waits in the recorder's queue, logged
+at stop as `queue peak` (7.6s in one x264 test, with every sample delivered).
+
+- **Timing.** Loopback sends nothing while nothing plays, and stamps each packet with the QPC
+  time of its first sample. The timeline is anchored to the moment FFmpeg read the first video
+  frame - the moment `-use_wallclock_as_timestamps` calls zero - packets are placed by their
+  stamps, and silence fills what the device did not send. Measured with a flash and a tone at
+  5, 19 and 33 s: the tone landed 39 ms late, 18 ms early and 1 ms early, within one frame at
+  24 fps, with no drift.
+- **The stop knock** is not recorded: audio capture ends before it plays.
+- **A device that goes away** mid-recording (headphones unplugged) becomes silence, and the
+  capture retries the new default device every second, with Windows converting its format.
+  Written for, not yet tested by unplugging anything.
+- **Drift** between the sound card's clock and QPC is corrected in 20 ms steps, which could be
+  heard as a tiny gap every few minutes in a very long recording. Not yet measured over hours.
 
 There is no UI framework. The tray icon, menu, HUD and selector overlay are plain Win32 -
 `Shell_NotifyIcon`, `TrackPopupMenuEx`, a registered window class with a managed WndProc, and
@@ -267,7 +299,8 @@ These are load-bearing. `tools/bench.sh` reproduces them.
 
 **Pipeline**
 
-1. **The dshow audio input must precede the ddagrab input.** FFmpeg opens inputs in order and
+1. **A dshow audio input must precede the ddagrab input.** (The `{audio}` pipe opens at once
+   and goes after it.) FFmpeg opens inputs in order and
    the dshow device takes ~1.6s; with ddagrab first its clock runs during that window and
    frames are lost. Over 6s at 1080p60: 257 frames (43 fps) with ddagrab first, 358 (60 fps)
    with audio first. `-fps_mode cfr` fixes it independently; the profiles use both.

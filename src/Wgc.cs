@@ -187,6 +187,15 @@ internal sealed class WgcCapture : IDisposable
     /// <summary>Raised on a WinRT thread when the captured window or display goes away.</summary>
     public event Action? TargetClosed;
 
+    /// <summary>
+    /// Raised once, on the writer thread, when the first frame has gone down the pipe, with the
+    /// time in 100 ns QPC units. A frame is several megabytes and the pipe holds 64 KB, so the
+    /// write only returns once ffmpeg has read it - which is the moment
+    /// -use_wallclock_as_timestamps dates as video time zero. SystemAudio starts its own
+    /// timeline there, so the two streams agree on when zero was.
+    /// </summary>
+    public event Action<long>? FirstFrameWritten;
+
     /// <summary>Bytes per frame on the wire, which is what the buffers are sized to.</summary>
     public int FrameBytes => _converter?.FrameBytes ?? (Width * Height * 4);
 
@@ -746,7 +755,10 @@ internal sealed class WgcCapture : IDisposable
                 try
                 {
                     _sink!.Write(buf, 0, buf.Length);
-                    Interlocked.Increment(ref _written);
+                    if (Interlocked.Increment(ref _written) == 1)
+                    {
+                        try { FirstFrameWritten?.Invoke(SystemAudio.Now100ns()); } catch { }
+                    }
                 }
                 catch (Exception ex)
                 {
