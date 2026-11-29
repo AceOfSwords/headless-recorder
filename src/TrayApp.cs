@@ -289,12 +289,11 @@ internal sealed partial class TrayApp : IDisposable
             Notify("Start with Windows", err ?? "unknown error");
             return;
         }
-        Log.Write("start with Windows: " + (wanted ? "enabled" : "disabled"));
-        if (wanted)
-            Notify("Start with Windows",
-                   "Enabled. Note that a task started this way is not elevated, so the hotkey " +
-                   "will not fire while an elevated window has focus - use Task Scheduler with " +
-                   "highest privileges if you need that.");
+        // No balloon on success, like every other toggle: the checkmark is the confirmation. It
+        // used to explain the elevation caveat here, behind a warning icon, in more text than a
+        // balloon shows; that caveat lives in the README's troubleshooting section instead.
+        Log.Write("start with Windows: " + (wanted ? "enabled" : "disabled") +
+                  (wanted ? " (not elevated: the hotkey will not reach elevated windows)" : ""));
     }
 
     private void UpdateTooltip()
