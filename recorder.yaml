@@ -14,7 +14,7 @@ output:
   keep_record_file: false
 
   # Refuse to start, and stop cleanly mid-recording, below this much free space. 0 disables.
-  # The default profile writes ~165 MB per 30s at 3440x1440, about 20 GB an hour, so running
+  # The wgc profile writes ~165 MB per 30s at 3440x1440, about 20 GB an hour, so running
   # the drive dry is a real way to lose a recording rather than a theoretical one.
   min_free_gb: 2.0
 
@@ -107,7 +107,10 @@ screenshot:
 # tray offers to download one if none is found), then on PATH. A full path is used exactly.
 ffmpeg_path: "ffmpeg"
 
-profile: wgc
+# wgc_x264 by default: x264 on the CPU in 4:4:4, the one profile that keeps text as it
+# was on screen (see the profile itself). For games, switch to wgc in the tray menu: the AMD
+# encoder costs the game almost nothing, at the price of 4:2:0 colour.
+profile: wgc_x264
 
 # Run after a clean stop. {in} is the recorded file, {out} the delivery file.
 finalize: "-i {in} -c copy -movflags +faststart {out}"
@@ -307,7 +310,7 @@ profiles:
     -fps_mode vfr
     -c:a aac -b:a 256k -ac 2
 
-  # No usable GPU encoder at all. x264 on the CPU: works everywhere, costs several cores at
+  # THE DEFAULT. x264 on the CPU: works everywhere, costs several cores at
   # high resolutions - drag a smaller region if frames drop. H.264, so no hvc1 finalize tag.
   #
   # 4:4:4, unlike the GPU profiles above, for sharp text. Windows draws text with ClearType,

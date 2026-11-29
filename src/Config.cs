@@ -157,7 +157,7 @@ internal sealed class Config
     public string HotkeyFor(string name, string fallback) =>
         Hotkeys.TryGetValue(name, out var combo) && !string.IsNullOrWhiteSpace(combo) ? combo : fallback;
     public string FfmpegPath { get; set; } = "ffmpeg";
-    public string Profile { get; set; } = "wgc";
+    public string Profile { get; set; } = "wgc_x264";
     public string? Finalize { get; set; } = "-i {in} -c copy -movflags +faststart {out}";
 
     /// <summary>

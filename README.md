@@ -15,6 +15,9 @@ useful to someone else. It assumes:
   does - `wgc_nvenc`, `wgc_qsv`, then `wgc_x264` on the CPU - and says so in a notification.
   Those three are reasonable starting points, **not** measured results: every number in this
   file was taken on AMD and will not carry over.
+- **The default is the CPU, not the GPU.** `wgc_x264` encodes H.264 4:4:4 with x264, the only
+  way to keep text sharp (see below); the GPU encoders here are 4:2:0 only. For games, switch
+  to `wgc` in the tray, which costs the game almost nothing.
 - **FFmpeg.** Looked for beside `recorder.exe`, then in an `ffmpeg` folder beside it, then on
   PATH; `ffmpeg_path` overrides that. If none is found the tray offers to download one (~90 MB,
   the gpl-shared build from [FFmpeg-Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds),
@@ -201,7 +204,8 @@ throughout this README.
 
 | Profile | Codec | Size | VMAF | Cost |
 |---|---|---|---|---|
-| `wgc` *(default)* | HEVC cqp26 via WGC | 138 MB | 96.4 | GPU + a pipe |
+| `wgc_x264` *(default)* | H.264 crf23 4:4:4 via WGC | - | - | CPU + a pipe |
+| `wgc` | HEVC cqp26 via WGC | 138 MB | 96.4 | GPU + a pipe |
 | `wgc_small` | HEVC cqp30 via WGC | 78 MB | 88.9 | GPU + a pipe |
 | `ddagrab_fallback` | HEVC cqp26 via ddagrab | - | - | GPU; drops frames under load |
 

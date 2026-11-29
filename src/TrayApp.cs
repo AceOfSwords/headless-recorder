@@ -980,7 +980,7 @@ internal sealed partial class TrayApp : IDisposable
 
     /// <summary>
     /// Runs once a second alongside the tooltip. Both limits exist because the files are large
-    /// - roughly 20 GB an hour at the default profile - so a forgotten recording, or one that
+    /// - roughly 20 GB an hour at the wgc profile - so a forgotten recording, or one that
     /// outlives the free space, is a real way to lose the drive rather than a hypothetical one.
     /// </summary>
     private void EnforceRecordingLimits()
