@@ -96,8 +96,11 @@ internal sealed class CaptureCfg
     /// </summary>
     public string Backend { get; set; } = "auto";
 
-    /// <summary>WGC only. The ddagrab profiles carry draw_mouse in their own argv.</summary>
-    public bool DrawMouse { get; set; } = true;
+    /// <summary>
+    /// Off by default, like screenshots: a pointer parked over the thing you wanted is the
+    /// usual result. WGC reads it directly; a ddagrab profile gets it through {draw_mouse}.
+    /// </summary>
+    public bool DrawMouse { get; set; }
 
     /// <summary>
     /// WGC only: nv12 (default) or bgra, and what {pixfmt} expands to.
@@ -167,6 +170,19 @@ internal sealed class Config
 
     public string? FinalizeFor(string profileName) =>
         FinalizeOverrides.TryGetValue(profileName, out var t) ? t : Finalize;
+
+    /// <summary>
+    /// WGC only: whether this profile's frames go through the GPU nv12 converter. nv12 keeps
+    /// one colour sample per 2x2 block, so a profile that encodes 4:4:4 (-pix_fmt yuv444p,
+    /// for sharp ClearType text) would be encoding colour that is already gone. Such a profile
+    /// gets bgra whatever capture.pixel_format says.
+    /// </summary>
+    public bool WantNv12For(string profileName)
+    {
+        if (!Capture.WantNv12) return false;
+        try { return !ProfileArgs(profileName).Any(a => a.Contains("yuv444", StringComparison.OrdinalIgnoreCase)); }
+        catch { return true; }
+    }
 
     /// <summary>
     /// Which capture path a profile wants. Derived from its argv unless capture.backend forces

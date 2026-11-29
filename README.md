@@ -146,6 +146,18 @@ Measured at 3440x1440x60, per second of capture:
 | NV12 capped to 60 *(current)* | 0.44 GB/s |
 | NV12 capped, `scale: 0.67` | 0.20 GB/s |
 
+**`wgc_x264` is 4:4:4, for sharp text.** Windows draws text with ClearType, which puts thin
+coloured fringes on each letter's edges. 4:2:0, one colour sample per 2x2 block of pixels,
+averages the fringes into a muddy, washed-out halo: a music player's track list stays sharp,
+but its coloured text comes out grubby. `wgc_x264` keeps a colour per pixel
+(`-pix_fmt yuv444p`), so text comes out as it was on screen, for about 15% more data. The GPU
+profiles stay 4:2:0 because the AMD encoders accept nothing else (`hevc_amf`, `h264_amf` and
+`av1_amf` take only `nv12`/`yuv420p`). A profile that encodes 4:4:4 is sent BGRA frames
+automatically, whatever `pixel_format` says, because NV12 has already halved the colour;
+`scale` has no effect on it. The catch is playback: H.264 4:4:4 plays in VLC, mpv and
+ffmpeg-based players, but Safari, iPhones, the Windows Films & TV app and some phone players
+refuse it. If a recording has to play there, change `yuv444p` to `yuv420p` in the profile.
+
 **Why `wgc` exists.** Desktop Duplication hands over frames when the *desktop compositor* is
 scheduled. A game holding the 3D engine at ~99% starves the compositor, so DDA delivers 20–40
 fps with heavy jitter regardless of encoder settings — measured directly here, and the reason

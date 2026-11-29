@@ -104,6 +104,7 @@ internal static partial class Ffmpeg
         ["y"] = t.Local.Y.ToString(),
         ["monitor"] = t.OutputIndex.ToString(),
         ["fps"] = cfg.Capture.Fps.ToString(),
+        ["draw_mouse"] = cfg.Capture.DrawMouse ? "1" : "0",
         // Overwritten for WGC once the capture exists and its real format is known.
         ["pixfmt"] = "bgra",
     };
@@ -242,8 +243,11 @@ internal static partial class Ffmpeg
     private static RecordingSession StartWgc(Config cfg, string profileName, CaptureTarget t,
                                              string outputPath, EventHandler? onExited)
     {
+        bool nv12 = cfg.WantNv12For(profileName);
+        if (cfg.Capture.WantNv12 && !nv12)
+            Log.Write($"wgc: {profileName} encodes 4:4:4, so capturing bgra (nv12 would halve the colour detail)");
         var cap = WgcCapture.Create(t, cfg.Capture.DrawMouse,
-                                    cfg.Capture.WantNv12, cfg.Capture.EffectiveScale,
+                                    nv12, cfg.Capture.EffectiveScale,
                                     cfg.Capture.Fps);
         SystemAudio? audio = null;
         try

@@ -165,6 +165,9 @@ internal sealed partial class TrayApp : IDisposable
         rec.Info("Saved in " + FolderLabel(_cfg.Output.Directory));
         rec.Item("Change folder...", ChangeOutputFolder, enabled: idle);
         rec.Separator();
+        rec.Item("Show cursor", () => ToggleCursor("capture", _cfg.Capture.DrawMouse, "recordings"),
+                 enabled: idle, isChecked: _cfg.Capture.DrawMouse);
+        rec.Separator();
         rec.Info("Profile");
         foreach (var name in _cfg.Profiles.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase))
         {
@@ -185,6 +188,8 @@ internal sealed partial class TrayApp : IDisposable
         if (ownShotFolder)
             shots.Item("Use the recordings folder", () => SetScreenshotFolder(null), enabled: idle);
         shots.Separator();
+        shots.Item("Show cursor", () => ToggleCursor("screenshot", _cfg.Screenshot.DrawMouse, "screenshots"),
+                   isChecked: _cfg.Screenshot.DrawMouse);
         shots.Item("Also save to the folder", ToggleScreenshotSave, isChecked: _cfg.Screenshot.Save);
         menu.Separator();
 
@@ -620,6 +625,17 @@ internal sealed partial class TrayApp : IDisposable
         bool next = !_cfg.Screenshot.Save;
         if (Config.TrySetInFile(_cfgPath, "screenshot", "save", next ? "true" : "false", out var err))
             Log.Write("screenshots: save to folder " + (next ? "on" : "off"));
+        else
+            NotifyQuiet("Could not change the setting", err ?? "unknown error");
+        // The file watcher reloads the config, as for every other change from the menu.
+    }
+
+    /// <summary>Flips draw_mouse under capture: or screenshot:, which are separate on purpose.</summary>
+    private void ToggleCursor(string section, bool current, string what)
+    {
+        bool next = !current;
+        if (Config.TrySetInFile(_cfgPath, section, "draw_mouse", next ? "true" : "false", out var err))
+            Log.Write($"{what}: cursor " + (next ? "shown" : "hidden"));
         else
             NotifyQuiet("Could not change the setting", err ?? "unknown error");
         // The file watcher reloads the config, as for every other change from the menu.

@@ -45,8 +45,10 @@ capture:
   #          is injected into the target, so there is no anti-cheat exposure.
   backend: auto
 
-  # WGC only; the ddagrab profiles carry draw_mouse in their own argv.
-  draw_mouse: true
+  # Show the mouse pointer in recordings. Off by default: a pointer parked over the thing you
+  # wanted is the usual result. Toggled from the tray menu (Recording settings). ddagrab
+  # profiles get it through {draw_mouse} in their argv.
+  draw_mouse: false
 
   # WGC only. nv12 | bgra, and what {pixfmt} in the profile expands to.
   #
@@ -57,6 +59,10 @@ capture:
   #
   # bgra is the older path. Use it only to compare, or if nv12 misbehaves; the recorder already
   # falls back to it by itself when the video processor is unavailable, and logs when it does.
+  #
+  # A profile that encodes 4:4:4 (-pix_fmt yuv444p, such as wgc_x264) always gets bgra,
+  # whatever this says: nv12 has already thrown away the colour detail 4:4:4 exists to keep.
+  # scale below has no effect on bgra frames.
   pixel_format: nv12
 
   # WGC only. Capture at this fraction of the selected size, scaled on the GPU before readout.
@@ -95,7 +101,7 @@ screenshot:
   save: false
   directory: ""   # empty: the recordings folder (output.directory), following it if it moves
   filename: "{date}_{time}_{window}"
-  draw_mouse: false
+  draw_mouse: false   # toggled from the tray menu (Screenshot settings)
 
 # A bare name is looked for beside recorder.exe, then in the ffmpeg folder beside it (where the
 # tray offers to download one if none is found), then on PATH. A full path is used exactly.
@@ -223,6 +229,11 @@ profiles:
   #
   # -ac 2 downmixes to stereo if the playback device is surround; on stereo it does nothing.
   #
+  # AAC at 256k: Apple's rate for its own downloads (iTunes Plus, Apple Music). Good encoders
+  # are near-transparent by 192k, but ffmpeg's built-in AAC needs more for the same result,
+  # and a recording that is uploaded gets re-encoded, so the headroom is worth ~0.5 MB a
+  # minute. The audio arrives losslessly as 32-bit float; this is its only lossy step.
+  #
   # {pixfmt} is filled in from capture.pixel_format above, but from what the recorder is
   # ACTUALLY sending - if the GPU converter could not start it falls back to bgra and the
   # placeholder follows, so ffmpeg is never told a format it is not being given. Same for
@@ -246,7 +257,7 @@ profiles:
     -vf setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=pc
     -c:v hevc_amf -usage transcoding -quality quality -rc cqp -qp_i 26 -qp_p 26 -bf 0 -g 120
     -fps_mode vfr
-    -c:a aac -b:a 192k -ac 2
+    -c:a aac -b:a 256k -ac 2
 
   # Same path, cqp30: about 78 MB per 30s at 3440x1440, VMAF 88.9. Visibly softer in heavy
   # motion. For long sessions where the file size matters more than the detail.
@@ -257,7 +268,7 @@ profiles:
     -vf setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=pc
     -c:v hevc_amf -usage transcoding -quality quality -rc cqp -qp_i 30 -qp_p 30 -bf 0 -g 120
     -fps_mode vfr
-    -c:a aac -b:a 192k -ac 2
+    -c:a aac -b:a 256k -ac 2
 
   # ---------------------------------------------------------------------------------------
   # OTHER GPUs. Everything above encodes with hevc_amf and simply fails without an AMD card.
@@ -284,7 +295,7 @@ profiles:
     -vf setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=pc
     -c:v hevc_nvenc -preset p4 -tune hq -rc constqp -qp 26 -bf 0 -g 120
     -fps_mode vfr
-    -c:a aac -b:a 192k -ac 2
+    -c:a aac -b:a 256k -ac 2
 
   # Intel Quick Sync. global_quality without -q selects ICQ, QSV's constant-quality mode.
   wgc_qsv: >-
@@ -294,18 +305,28 @@ profiles:
     -vf setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=pc
     -c:v hevc_qsv -preset medium -global_quality 26 -g 120
     -fps_mode vfr
-    -c:a aac -b:a 192k -ac 2
+    -c:a aac -b:a 256k -ac 2
 
   # No usable GPU encoder at all. x264 on the CPU: works everywhere, costs several cores at
   # high resolutions - drag a smaller region if frames drop. H.264, so no hvc1 finalize tag.
+  #
+  # 4:4:4, unlike the GPU profiles above, for sharp text. Windows draws text with ClearType,
+  # which puts thin coloured fringes on each letter's edges. 4:2:0 keeps one colour per 2x2
+  # block of pixels and averages those fringes into a muddy, washed-out halo; 4:4:4 keeps a
+  # colour per pixel, and the text comes out as it was on screen, for about 15% more data.
+  # The GPU profiles stay 4:2:0 because the AMD encoders cannot do anything else.
+  #
+  # The catch is playback. H.264 4:4:4 plays in VLC, mpv and ffmpeg-based players; Safari,
+  # iPhones, the Windows Films & TV app and some phone players refuse it. If a recording has
+  # to play there, change yuv444p to yuv420p below.
   wgc_x264: >-
     -f rawvideo -pixel_format {pixfmt} -video_size {w}x{h} -framerate {fps}
     -use_wallclock_as_timestamps 1 -i -
     -f f32le -ar {arate} -ac {achannels} -probesize 32 -i {audio}
     -vf setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=pc
-    -c:v libx264 -preset veryfast -crf 23 -pix_fmt yuv420p -g 120
+    -c:v libx264 -preset veryfast -crf 23 -pix_fmt yuv444p -g 120
     -fps_mode vfr
-    -c:a aac -b:a 192k -ac 2
+    -c:a aac -b:a 256k -ac 2
 
   # ---------------------------------------------------------------------------------------
   # DDAGRAB FALLBACK. Two reasons this still exists.
@@ -324,9 +345,9 @@ profiles:
   # ---------------------------------------------------------------------------------------
   ddagrab_fallback: >-
     -f lavfi
-    -i ddagrab=output_idx={monitor}:framerate={fps}:video_size={w}x{h}:offset_x={x}:offset_y={y}:draw_mouse=1:dup_frames=0
+    -i ddagrab=output_idx={monitor}:framerate={fps}:video_size={w}x{h}:offset_x={x}:offset_y={y}:draw_mouse={draw_mouse}:dup_frames=0
     -f f32le -ar {arate} -ac {achannels} -probesize 32 -i {audio}
     -vf hwdownload,format=bgra,setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=pc
     -c:v hevc_amf -usage transcoding -quality quality -rc cqp -qp_i 26 -qp_p 26 -bf 0 -g 120
     -fps_mode vfr
-    -c:a aac -b:a 192k -ac 2
+    -c:a aac -b:a 256k -ac 2
