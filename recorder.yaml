@@ -249,9 +249,9 @@ profiles:
   # plays back fast.
   # ---------------------------------------------------------------------------------------
 
-  # HEVC cqp26. MEASURED on 15s of Path of Exile 2 at 3440x1440x60 - see the table in the
-  # README. cqp22 costs 235-278 MB per 30s at this resolution for VMAF 99.4, which is more
-  # fidelity than the content can show; cqp26 scores 96.4 for 138 MB. Everything below cqp26
+  # HEVC cqp26. MEASURED on 15s of Path of Exile 2 at 3440x1440x60 - see the QP table in
+  # docs/engineering.md. cqp22 costs 235-278 MB per 30s at this resolution for VMAF 99.4, which
+  # is more fidelity than the content can show; cqp26 scores 96.4 for 138 MB. Everything below cqp26
   # starts losing visible detail in motion.
   wgc: >-
     -f rawvideo -pixel_format {pixfmt} -video_size {w}x{h} -framerate {fps}
