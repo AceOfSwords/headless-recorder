@@ -45,6 +45,7 @@ internal sealed class GpuConverter : IDisposable
     // WGC recycles a small set of textures through the frame pool, so the input views are worth
     // keeping. Keyed by native pointer because that is what identifies the underlying texture.
     private readonly Dictionary<IntPtr, ID3D11VideoProcessorInputView> _inputViews = new();
+    private const int MaxCachedInputViews = 8;
     private readonly Lock _gate = new();
 
     /// <summary>
@@ -224,6 +225,15 @@ internal sealed class GpuConverter : IDisposable
     private ID3D11VideoProcessorInputView? InputViewFor(IntPtr texture)
     {
         if (_inputViews.TryGetValue(texture, out var cached)) return cached;
+
+        // Normally two or three textures recycle forever. If WGC ever reallocates its pool -
+        // a device change, an HDR toggle - each new texture would add a view that pins a dead
+        // full-size texture for the rest of the recording. Past a handful, start over.
+        if (_inputViews.Count >= MaxCachedInputViews)
+        {
+            foreach (var v in _inputViews.Values) v.Dispose();
+            _inputViews.Clear();
+        }
 
         try
         {

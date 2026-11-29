@@ -101,6 +101,17 @@ internal static class Win32
         }
     }
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetClassNameW(IntPtr hWnd, ref char name, int maxCount);
+
+    /// <summary>Window class names are at most 256 characters, so a stack buffer always fits.</summary>
+    public static string GetClassName(IntPtr hWnd)
+    {
+        Span<char> buffer = stackalloc char[257];
+        int copied = GetClassNameW(hWnd, ref MemoryMarshal.GetReference(buffer), buffer.Length);
+        return copied <= 0 ? string.Empty : new string(buffer[..copied]);
+    }
+
     // ---- DWM ----
     // GetWindowRect includes the invisible resize border (roughly 7px per side on Win10/11),
     // so it would record a transparent margin around every window.

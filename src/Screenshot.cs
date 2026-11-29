@@ -9,8 +9,9 @@ internal sealed record Shot(byte[] Bgra, int Width, int Height);
 /// <summary>
 /// Still captures, through the same Windows.Graphics.Capture path the recordings use - which
 /// is the point: clicking a window captures THAT WINDOW, even where something else is on top
-/// of it, rather than whatever happens to be on screen in its rectangle. A region or a whole
-/// display is cropped from the display, exactly as for a recording.
+/// of it, rather than whatever happens to be on screen in its rectangle. A whole display is
+/// captured as for a recording. Regions and menus do not come through here: TrayApp crops
+/// them from the FrozenScreen, because a menu has closed by the time the selection is made.
 /// </summary>
 internal static class Screenshot
 {

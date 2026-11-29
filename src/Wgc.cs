@@ -682,13 +682,18 @@ internal sealed class WgcCapture : IDisposable
 
     private bool CopyFrame(Direct3D11CaptureFrame frame, byte[] dest)
     {
-        IntPtr surfaceUnk = WinRT.MarshalInspectable<IDirect3DSurface>.FromManaged(frame.Surface);
+        // This runs for every frame, 60+ times a second, so nothing here is left for the
+        // finalizer: each projection and RCW would otherwise pin the frame's surface until
+        // the finalizer thread got round to it.
+        using var surface = frame.Surface;
+        IntPtr surfaceUnk = WinRT.MarshalInspectable<IDirect3DSurface>.FromManaged(surface);
         if (surfaceUnk == IntPtr.Zero) return false;
 
         IntPtr texPtr = IntPtr.Zero;
+        IDirect3DDxgiInterfaceAccess? access = null;
         try
         {
-            var access = (IDirect3DDxgiInterfaceAccess)Marshal.GetObjectForIUnknown(surfaceUnk);
+            access = (IDirect3DDxgiInterfaceAccess)Marshal.GetObjectForIUnknown(surfaceUnk);
             var iid = IID_ID3D11Texture2D;
             if (access.GetInterface(ref iid, out texPtr) < 0 || texPtr == IntPtr.Zero) return false;
 
@@ -724,6 +729,7 @@ internal sealed class WgcCapture : IDisposable
         finally
         {
             if (texPtr != IntPtr.Zero) Marshal.Release(texPtr);
+            if (access != null) Marshal.ReleaseComObject(access);
             Marshal.Release(surfaceUnk);
         }
     }
@@ -813,6 +819,10 @@ internal sealed class WgcCapture : IDisposable
             _converter = null;
             try { _session?.Dispose(); } catch { }
             try { _pool?.Dispose(); } catch { }
+            // The projection holds a reference on the D3D11 device: merely dropped, it keeps
+            // the whole device - driver memory and threads - alive until a finalizer runs,
+            // once per recording and once per screenshot.
+            try { _winrtDevice?.Dispose(); } catch { }
             _session = null; _pool = null; _item = null; _winrtDevice = null;
 
             if (_stagingPtr != IntPtr.Zero) { Marshal.Release(_stagingPtr); _stagingPtr = IntPtr.Zero; }
@@ -824,5 +834,9 @@ internal sealed class WgcCapture : IDisposable
 
         StopComThread();
         try { _queue.Dispose(); } catch { }
+
+        // Up to nine frame-sized buffers (20 MB each at 3440x1440) would otherwise sit on the
+        // large object heap until the next gen2 collection.
+        while (_free.TryTake(out _)) { }
     }
 }

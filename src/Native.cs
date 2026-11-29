@@ -152,6 +152,12 @@ internal static class Native
     public static extern bool BitBlt(IntPtr dst, int x, int y, int w, int h, IntPtr src, int sx, int sy, uint rop);
     public const uint SRCCOPY = 0x00CC0020;
 
+    /// <summary>
+    /// Makes a screen BitBlt include layered windows. Menus, their drop shadows and anything
+    /// mid-fade are layered, and without this flag they can be missing from the copy.
+    /// </summary>
+    public const uint CAPTUREBLT = 0x40000000;
+
     [DllImport("gdi32.dll")] public static extern IntPtr CreateSolidBrush(uint colorref);
     [DllImport("gdi32.dll")] public static extern IntPtr CreatePen(int style, int width, uint colorref);
     public const int PS_SOLID = 0, PS_DASH = 1;
@@ -206,6 +212,9 @@ internal static class Native
     public static extern IntPtr CreateDIBSection(IntPtr dc, ref BITMAPINFOHEADER bmi, uint usage,
                                                  out IntPtr bits, IntPtr section, uint offset);
     public const uint DIB_RGB_COLORS = 0, BI_RGB = 0;
+
+    /// <summary>GDI batches drawing; flush before reading a DIB section's bits directly.</summary>
+    [DllImport("gdi32.dll")] public static extern bool GdiFlush();
 
     [StructLayout(LayoutKind.Sequential)]
     public struct ICONINFO
@@ -282,8 +291,14 @@ internal static class Native
     [DllImport("user32.dll")]
     public static extern int TrackPopupMenuEx(IntPtr m, uint flags, int x, int y, IntPtr h, IntPtr p);
 
+    [DllImport("user32.dll")] public static extern bool EndMenu();
+
     public const uint MF_STRING = 0x0, MF_SEPARATOR = 0x800, MF_POPUP = 0x10,
-                      MF_CHECKED = 0x8, MF_GRAYED = 0x1;
+                      MF_CHECKED = 0x8, MF_GRAYED = 0x1, MF_BYCOMMAND = 0x0;
+
+    /// <summary>AppendMenu cannot make a radio item; this is the documented way to get the dot.</summary>
+    [DllImport("user32.dll")]
+    public static extern bool CheckMenuRadioItem(IntPtr m, uint first, uint last, uint check, uint flags);
     public const uint TPM_RIGHTBUTTON = 0x2, TPM_RETURNCMD = 0x100, TPM_NONOTIFY = 0x80;
 
     // ---- tray icon ----

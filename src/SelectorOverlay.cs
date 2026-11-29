@@ -17,6 +17,88 @@ internal sealed class SelectorResult
 }
 
 /// <summary>
+/// A copy of the whole virtual desktop, taken the moment the hotkey is pressed. The selector
+/// draws over it, and a screenshot of a region or a menu is cropped from it, because by the
+/// time the selection is made anything transient - a menu, a tooltip, a hover state - has been
+/// closed by the selector taking the focus. Owned by the UI thread: GDI DCs are not shared.
+/// </summary>
+internal sealed class FrozenScreen : IDisposable
+{
+    private readonly IntPtr _dc, _bmp, _old;
+
+    public Rectangle Bounds { get; }
+    public IntPtr Dc => _dc;
+
+    public FrozenScreen()
+    {
+        Bounds = Native.VirtualScreen;
+        IntPtr screen = Native.GetDC(IntPtr.Zero);
+        try
+        {
+            _dc = Native.CreateCompatibleDC(screen);
+            _bmp = Native.CreateCompatibleBitmap(screen, Bounds.Width, Bounds.Height);
+            _old = Native.SelectObject(_dc, _bmp);
+            _ = Native.BitBlt(_dc, 0, 0, Bounds.Width, Bounds.Height, screen, Bounds.X, Bounds.Y,
+                              Native.SRCCOPY | Native.CAPTUREBLT);
+        }
+        finally { _ = Native.ReleaseDC(IntPtr.Zero, screen); }
+    }
+
+    /// <summary>A virtual-desktop rectangle of the frozen image, as tightly packed BGRA.</summary>
+    public Shot Crop(Rectangle virt)
+    {
+        var r = Rectangle.Intersect(virt, Bounds);
+        if (r.Width <= 0 || r.Height <= 0)
+            throw new InvalidOperationException("the selection is outside the captured screen");
+
+        var header = new Native.BITMAPINFOHEADER
+        {
+            biSize = (uint)Marshal.SizeOf<Native.BITMAPINFOHEADER>(),
+            biWidth = r.Width,
+            biHeight = -r.Height,   // top-down, as Shot expects
+            biPlanes = 1,
+            biBitCount = 32,
+            biCompression = Native.BI_RGB,
+        };
+        IntPtr dc = Native.CreateCompatibleDC(_dc);
+        IntPtr dib = Native.CreateDIBSection(_dc, ref header, Native.DIB_RGB_COLORS, out IntPtr bits,
+                                             IntPtr.Zero, 0);
+        if (dib == IntPtr.Zero || bits == IntPtr.Zero)
+        {
+            Native.DeleteDC(dc);
+            throw new InvalidOperationException($"could not allocate a {r.Width}x{r.Height} image");
+        }
+        IntPtr old = Native.SelectObject(dc, dib);
+        try
+        {
+            _ = Native.BitBlt(dc, 0, 0, r.Width, r.Height, _dc, r.X - Bounds.X, r.Y - Bounds.Y,
+                              Native.SRCCOPY);
+            Native.GdiFlush();
+            var bgra = new byte[r.Width * r.Height * 4];
+            Marshal.Copy(bits, bgra, 0, bgra.Length);
+            return new Shot(bgra, r.Width, r.Height);
+        }
+        finally
+        {
+            _ = Native.SelectObject(dc, old);
+            _ = Native.DeleteObject(dib);
+            _ = Native.DeleteDC(dc);
+        }
+    }
+
+    private bool _disposed;
+
+    public void Dispose()
+    {
+        if (_disposed || _dc == IntPtr.Zero) return;
+        _disposed = true;
+        _ = Native.SelectObject(_dc, _old);
+        _ = Native.DeleteObject(_bmp);
+        _ = Native.DeleteDC(_dc);
+    }
+}
+
+/// <summary>
 /// Fullscreen selector. Hovering outlines the window under the cursor, a click takes that
 /// window, a drag takes the rectangle. Click versus drag is decided by movement distance, not
 /// by timing.
@@ -33,7 +115,7 @@ internal sealed class SelectorOverlay : NativeWindow
     private readonly bool _showLabel;
     private readonly byte _dimAlpha;
 
-    private readonly IntPtr _shotDc, _shotBmp, _shotOld;
+    private readonly IntPtr _shotDc;   // the caller's FrozenScreen; not ours to free
     private readonly IntPtr _dimDc, _dimBmp, _dimOld;
     private readonly IntPtr _font, _cross;
     private readonly IntPtr _labelBrush;
@@ -46,21 +128,18 @@ internal sealed class SelectorOverlay : NativeWindow
 
     public SelectorResult Result { get; } = new();
 
-    public SelectorOverlay(Config cfg, List<WindowInfo> windows)
+    public SelectorOverlay(Config cfg, List<WindowInfo> windows, FrozenScreen frozen)
     {
         _windows = windows;
-        _virt = Native.VirtualScreen;
+        _virt = frozen.Bounds;
         _clickThreshold = Math.Max(0, cfg.Selector.ClickThresholdPx);
         _showLabel = cfg.Selector.ShowSizeLabel;
         _dimAlpha = (byte)(Math.Clamp(cfg.Selector.Dim, 0.0, 0.9) * 255);
 
         // A frozen screenshot lets us draw full-opacity guides over a dimmed desktop. Dimming
         // the live window instead would fade the dashed border along with the background.
+        _shotDc = frozen.Dc;
         IntPtr screen = Native.GetDC(IntPtr.Zero);
-        _shotDc = Native.CreateCompatibleDC(screen);
-        _shotBmp = Native.CreateCompatibleBitmap(screen, _virt.Width, _virt.Height);
-        _shotOld = Native.SelectObject(_shotDc, _shotBmp);
-        _ = Native.BitBlt(_shotDc, 0, 0, _virt.Width, _virt.Height, screen, _virt.X, _virt.Y, Native.SRCCOPY);
 
         // One black pixel, stretched by AlphaBlend across whatever needs dimming.
         var header = new Native.BITMAPINFOHEADER
@@ -85,8 +164,18 @@ internal sealed class SelectorOverlay : NativeWindow
         _labelBrush = Native.CreateSolidBrush(Native.Rgb(18, 18, 18));
         _cross = Native.LoadCursorW(IntPtr.Zero, Native.IDC_CROSS);
 
-        CreateHandle("RecorderSelector", Native.WS_EX_TOPMOST | Native.WS_EX_TOOLWINDOW,
-                     Native.WS_POPUP, _virt.X, _virt.Y, _virt.Width, _virt.Height, _cross);
+        try
+        {
+            CreateHandle("RecorderSelector", Native.WS_EX_TOPMOST | Native.WS_EX_TOOLWINDOW,
+                         Native.WS_POPUP, _virt.X, _virt.Y, _virt.Width, _virt.Height, _cross);
+        }
+        catch
+        {
+            // The caller's `using` never gets an object to dispose, so free the GDI objects
+            // made above here, or they are lost for good.
+            FreeGdi();
+            throw;
+        }
     }
 
     /// <summary>Shows the overlay and does not return until it is dismissed - the old ShowDialog.</summary>
@@ -220,7 +309,14 @@ internal sealed class SelectorOverlay : NativeWindow
         {
             var hit = WindowList.HitTest(_windows, ToVirtual(p));
             Result.Cancelled = false;
-            if (hit != null)
+            if (hit is { IsMenu: true })
+            {
+                // No Hwnd: the menu is gone by now, so it is taken by its rectangle.
+                Result.Mode = "menu";
+                Result.VirtualRect = hit.Bounds;
+                Result.WindowTitle = hit.Title;
+            }
+            else if (hit != null)
             {
                 Result.Mode = "window";
                 Result.VirtualRect = hit.Bounds;
@@ -386,13 +482,16 @@ internal sealed class SelectorOverlay : NativeWindow
     public override void Dispose()
     {
         base.Dispose();
+        FreeGdi();
+    }
 
-        if (_shotDc != IntPtr.Zero)
-        {
-            _ = Native.SelectObject(_shotDc, _shotOld);
-            _ = Native.DeleteObject(_shotBmp);
-            _ = Native.DeleteDC(_shotDc);
-        }
+    private bool _gdiFreed;
+
+    private void FreeGdi()
+    {
+        if (_gdiFreed) return;
+        _gdiFreed = true;
+
         if (_dimDc != IntPtr.Zero)
         {
             _ = Native.SelectObject(_dimDc, _dimOld);

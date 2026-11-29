@@ -56,21 +56,50 @@ lands in your recordings folder, named like `2026-08-28_143210_Elden Ring.mp4`.
 Press **Ctrl+Shift+4** and select exactly as for a recording: click a window, drag a region,
 or click bare desktop for the whole display. Silently - no sound and no notification unless
 something fails - the image is on the clipboard, ready to paste. It is not saved anywhere unless you
-turn on **Save to folder too** in the tray's **Screenshots** submenu; then a PNG also lands in
-`Pictures\Screenshots`. The same submenu changes the folder and opens it.
+turn on **Also save to the folder** under **Screenshot settings** in the tray menu; then a PNG
+also lands next to your recordings, and **Open screenshots folder** appears in the menu.
+Screenshots follow the recordings folder, even when it changes, until you give them a folder of
+their own with **Change folder...**; **Use the recordings folder** puts them back.
 
-A window is captured as itself, through the same Windows.Graphics.Capture path recording uses,
-so whatever is covering part of it is not in the picture. The clipboard gets both a PNG, which
-browsers, Office and Discord take, and a plain bitmap for older programs such as Paint. The
-mouse pointer is left out unless `screenshot.draw_mouse` is on. The screenshot hotkey is
-ignored while recording, because the selection overlay would end up in the video.
+**Menus can be captured.** Open the menu - a right-click menu, a tray menu, this app's own -
+press **Ctrl+Shift+4**, and click it. A menu with submenus open is taken whole, every level in
+one picture. The selector closes any open menu the moment it appears, so menus and dragged
+regions are cut from the screen as it was when the hotkey was pressed, not taken afterwards.
+
+A clicked window is captured live, as itself, through the same Windows.Graphics.Capture path
+recording uses, so whatever is covering part of it is not in the picture. The clipboard gets
+both a PNG, which browsers, Office and Discord take, and a plain bitmap for older programs such
+as Paint. The mouse pointer is left out unless `screenshot.draw_mouse` is on; with it on, a
+dragged region is captured live too, because the frozen screen has no pointer in it. The
+screenshot hotkey is ignored while recording, because the selection overlay would end up in
+the video.
+
+### Tray menu
+
+Left- or right-click the tray icon. Clicking it never starts a recording by itself.
+
+- **Record video** and **Take screenshot** do what the two hotkeys do; the hotkeys are shown
+  beside them. While recording, the first item is **Stop recording** with the elapsed time.
+- **Open recordings folder** opens it in Explorer, with the last recording selected if there is
+  one from this session. **Open screenshots folder** is only there while screenshots are being
+  saved.
+- **Recording settings** shows where recordings go, changes the folder, and switches the
+  profile. Profiles whose encoder this PC lacks are greyed out, and so is everything here
+  while a recording is running, since a change would only apply to the next one.
+- **Screenshot settings** shows where screenshots go, gives them their own folder or puts them
+  back with the recordings, and turns saving on and off.
+- **Edit config file** opens `recorder.yaml` in its usual editor, or in Notepad if nothing on
+  the PC opens `.yaml` files. Saving it is enough: the file is watched and reloaded.
+
+When something needs attention, it gets an item of its own: **Config error - show log** at the
+very top, and **Download FFmpeg...** or **Install sound add-on...** just under the two actions.
 
 ## Configuration
 
 Everything lives in `recorder.yaml` next to the exe, and the exe writes it itself on first
 run - `recorder.exe` alone is a complete install. That first run also asks once where to save
 recordings; cancel and it uses `%USERPROFILE%/Videos/Recordings`. Nothing is asked again, and
-the folder can be changed any time from the tray menu. An existing config is never touched: it is
+the folder can be changed any time from **Recording settings** in the tray menu. An existing config is never touched: it is
 hand-edited, and losing those edits to a silent rewrite would be worse than missing a new
 default, so a new setting added later has to be copied in by hand (the log says when a config
 was generated). Delete the file to get the current defaults back.
@@ -383,4 +412,9 @@ action `recorder.exe`, and tick **Run with highest privileges**.
   `output.min_free_gb`, or after `output.max_minutes`. Each says why in the log and a balloon,
   and finalises the file the same way a manual stop does.
 - The selector shows a frozen screenshot, so a fullscreen exclusive game may appear black in
-  the overlay preview. The recording itself is unaffected.
+  the overlay preview, and in a screenshot of a dragged region, which is cut from that same
+  frozen image. The recording is unaffected; for a screenshot, click the game's window instead,
+  which is captured live.
+- Only classic Win32 menus are recognised as menus for a click. Others, such as the newer
+  Windows 11 Explorer context menu, may not be; drag a region around them instead - that comes
+  from the frozen screen too, so the menu is still in it.

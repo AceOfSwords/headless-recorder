@@ -281,43 +281,57 @@ internal static partial class Ffmpeg
     /// Asks ffmpeg to stop by writing "q" to stdin so it flushes the encoder and finalises the
     /// container. Killing is a fallback only, and loses the tail of the recording.
     /// </summary>
+    /// <remarks>
+    /// Ends the session: the capture and the Process are disposed here, whatever happens, so
+    /// only the managed leftovers (StderrTail, Args, paths) may be used afterwards.
+    /// </remarks>
     public static bool StopGraceful(RecordingSession s, int timeoutMs = 10000)
     {
-        if (s.Wgc != null)
+        try
         {
-            // stdin is the video pipe here, so "q" would be interpreted as pixels. Stopping
-            // the capture and closing the pipe gives ffmpeg EOF, which finalises the file.
-            Log.Write(s.Wgc.StatsLine());
-            s.Wgc.StopAndClosePipe();
-        }
-        else
-        {
-            try
+            if (s.Wgc != null)
             {
-                s.Proc.StandardInput.Write("q\n");
-                s.Proc.StandardInput.Flush();
-            }
-            catch
-            {
-                // Pipe already gone; fall through to the wait/kill path.
-            }
-        }
+                // stdin is the video pipe here, so "q" would be interpreted as pixels. Stopping
+                // the capture and closing the pipe gives ffmpeg EOF, which finalises the file.
+                Log.Write(s.Wgc.StatsLine());
+                s.Wgc.StopAndClosePipe();
 
-        bool graceful;
-        if (s.Proc.WaitForExit(timeoutMs))
-        {
-            s.Proc.WaitForExit();   // drain async stderr readers
-            graceful = true;
-        }
-        else
-        {
+                // StopAndClosePipe closes only a pipe the capture was given. A stop within the
+                // first second or so - before the audio device opened and the capture started -
+                // finds none, and ffmpeg would wait out the timeout for an EOF nobody sends,
+                // then be killed. A capture started after this sees _stopping and does nothing.
+                try { s.Proc.StandardInput.BaseStream.Close(); } catch { }
+            }
+            else
+            {
+                try
+                {
+                    s.Proc.StandardInput.Write("q\n");
+                    s.Proc.StandardInput.Flush();
+                }
+                catch
+                {
+                    // Pipe already gone; fall through to the wait/kill path.
+                }
+            }
+
+            if (s.Proc.WaitForExit(timeoutMs))
+            {
+                s.Proc.WaitForExit();   // drain async stderr readers
+                return true;
+            }
+
             try { s.Proc.Kill(true); } catch { }
             s.Proc.WaitForExit(3000);
-            graceful = false;
+            return false;
         }
-
-        s.Wgc?.Dispose();
-        return graceful;
+        finally
+        {
+            try { s.Wgc?.Dispose(); } catch { }
+            // Process handle, three redirected pipes and the exit-wait registration: left to
+            // the finalizer, which on an idle tray app may not run for a long time.
+            s.Proc.Dispose();
+        }
     }
 
     /// <summary>

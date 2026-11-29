@@ -272,7 +272,7 @@ internal static class Program
                 }
             }
             Console.WriteLine($"  shots      : clipboard" + (cfg.Screenshot.Save
-                ? $" + {Environment.ExpandEnvironmentVariables(cfg.Screenshot.Directory)}"
+                ? $" + {Environment.ExpandEnvironmentVariables(cfg.ScreenshotDirectory)}"
                 : " only"));
         }
 
@@ -415,7 +415,7 @@ internal static class Program
 
             if (cfg.Screenshot.Save)
             {
-                var dir = Path.GetFullPath(Environment.ExpandEnvironmentVariables(cfg.Screenshot.Directory));
+                var dir = Path.GetFullPath(Environment.ExpandEnvironmentVariables(cfg.ScreenshotDirectory));
                 Directory.CreateDirectory(dir);
                 var path = Path.Combine(dir, $"{DateTime.Now:yyyy-MM-dd_HHmmss}_cli.png");
                 File.WriteAllBytes(path, png);

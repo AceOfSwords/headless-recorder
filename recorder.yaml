@@ -93,7 +93,7 @@ hotkeys:
 # is written as well. The tray menu toggles save and changes the folder.
 screenshot:
   save: false
-  directory: "%USERPROFILE%/Pictures/Screenshots"
+  directory: ""   # empty: the recordings folder (output.directory), following it if it moves
   filename: "{date}_{time}_{window}"
   draw_mouse: false
 

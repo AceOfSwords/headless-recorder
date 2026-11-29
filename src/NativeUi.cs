@@ -330,14 +330,32 @@ internal sealed class MenuBuilder : IDisposable
         _menu = Native.CreatePopupMenu();
     }
 
-    public void Item(string text, Action onClick, bool enabled = true, bool isChecked = false)
+    /// <summary>
+    /// A tab in <paramref name="text"/> right-aligns what follows it, which is how a menu shows
+    /// a shortcut. A radio item draws a dot instead of a tick, for one-of-several choices.
+    /// </summary>
+    public void Item(string text, Action onClick, bool enabled = true, bool isChecked = false,
+                     bool radio = false)
     {
         _actions.Add(onClick);
+        int id = _actions.Count;
         uint flags = Native.MF_STRING;
         if (!enabled) flags |= Native.MF_GRAYED;
-        if (isChecked) flags |= Native.MF_CHECKED;
-        _ = Native.AppendMenuW(_menu, flags, _actions.Count, text);
+        if (isChecked && !radio) flags |= Native.MF_CHECKED;
+        _ = Native.AppendMenuW(_menu, flags, id, text);
+        if (isChecked && radio)
+            _ = Native.CheckMenuRadioItem(_menu, (uint)id, (uint)id, (uint)id, Native.MF_BYCOMMAND);
     }
+
+    /// <summary>A grey line that says something and does nothing when clicked.</summary>
+    public void Info(string text) =>
+        Native.AppendMenuW(_menu, Native.MF_STRING | Native.MF_GRAYED, IntPtr.Zero, text);
+
+    /// <summary>
+    /// Menus treat '&amp;' as the mnemonic marker, so "Tom &amp; Jerry" would show as "Tom _Jerry".
+    /// Anything not written here - a path, a profile name - goes through this first.
+    /// </summary>
+    public static string Literal(string s) => s.Replace("&", "&&", StringComparison.Ordinal);
 
     public void Separator() => Native.AppendMenuW(_menu, Native.MF_SEPARATOR, IntPtr.Zero, null);
 
@@ -352,6 +370,25 @@ internal sealed class MenuBuilder : IDisposable
     }
 
     /// <summary>
+    /// True while a tray menu is up. TrackPopupMenuEx runs its own message loop and still
+    /// dispatches the hotkeys, so a hotkey handler can find itself running inside it.
+    /// </summary>
+    public static bool IsOpen { get; private set; }
+
+    private static Action? _afterClose;
+
+    /// <summary>
+    /// Closes the open menu and runs <paramref name="work"/> once TrackPopupMenuEx has
+    /// returned. Running a modal selector from inside the menu's loop instead leaves the menu
+    /// holding the mouse capture underneath it.
+    /// </summary>
+    public static void CloseThen(Action work)
+    {
+        _afterClose = work;
+        _ = Native.EndMenu();
+    }
+
+    /// <summary>
     /// SetForegroundWindow before and a WM_NULL after are both required. Without them the menu
     /// stays on screen after you click elsewhere - the documented Win32 quirk, not a guess.
     /// </summary>
@@ -360,11 +397,26 @@ internal sealed class MenuBuilder : IDisposable
         _ = Native.SetForegroundWindow(owner);
         Win32.GetCursorPos(out var p);
 
-        int cmd = Native.TrackPopupMenuEx(
-            _menu, Native.TPM_RIGHTBUTTON | Native.TPM_RETURNCMD | Native.TPM_NONOTIFY,
-            p.X, p.Y, owner, IntPtr.Zero);
+        int cmd;
+        IsOpen = true;
+        try
+        {
+            cmd = Native.TrackPopupMenuEx(
+                _menu, Native.TPM_RIGHTBUTTON | Native.TPM_RETURNCMD | Native.TPM_NONOTIFY,
+                p.X, p.Y, owner, IntPtr.Zero);
+        }
+        finally { IsOpen = false; }
 
         _ = Native.PostMessageW(owner, Native.WM_NULL, IntPtr.Zero, IntPtr.Zero);
+
+        var after = _afterClose;
+        _afterClose = null;
+        if (after != null)
+        {
+            try { after(); }
+            catch (Exception ex) { Log.Write("work deferred past the menu threw: " + ex.Message); }
+            return;
+        }
 
         if (cmd > 0 && cmd <= _actions.Count)
         {

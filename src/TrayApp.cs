@@ -21,6 +21,9 @@ internal sealed partial class TrayApp : IDisposable
     /// </summary>
     private const int OverlayGoneMs = 120;
 
+    /// <summary>How long the tray menu's clicked item takes to fade out (SPI_SELECTIONFADE).</summary>
+    private const int MenuFadeMs = 350;
+
     private readonly string _cfgPath;
     private readonly MessageWindow _msg;
     private readonly TrayIcon _tray;
@@ -109,61 +112,102 @@ internal sealed partial class TrayApp : IDisposable
 
     private void ShowMenu()
     {
-        using var menu = new MenuBuilder();
+        // A tray click can be dispatched by the open menu's own loop. A thread gets one menu at
+        // a time, so the nested one would fail - and on its way out clear IsOpen while the
+        // outer menu is still up, which RunSelector relies on.
+        if (MenuBuilder.IsOpen) return;
 
-        // Grouped by what you are doing, most frequent first: record, then look at what you
-        // recorded, then change how it records, then the app itself.
-        menu.Item(_state == State.Recording ? "Stop recording" : "Capture",
-                  OnHotkey, enabled: _state is State.Idle or State.Recording);
-        menu.Item("Screenshot", OnScreenshotHotkey, enabled: _state == State.Idle);
+        using var menu = new MenuBuilder();
+        bool idle = _state == State.Idle;
+
+        // Four groups, most frequent first: do something, look at what was made, change how
+        // it is made, the app itself. Recordings and screenshots are laid out the same way in
+        // each group, so the one you are not looking for is never in the way of the other.
+
+        // ---- do something ----
+        if (_cfgError != null)
+            menu.Item("Config error - show log", () => ShellOpen(Log.FilePath));
+
+        string recordLabel = _state == State.Recording && _session != null
+            ? $"Stop recording  ({DateTime.UtcNow - _session.StartedUtc:h\\:mm\\:ss})"
+            : "Record video";
+        menu.Item(recordLabel + Shortcut(_registeredHotkey), OnHotkey,
+                  enabled: idle || _state == State.Recording);
+        // Delayed because the screen is frozen the moment the selector opens, and Windows is
+        // still fading the clicked item out for a few hundred ms after the menu returns; a
+        // region taken from the frozen copy would have that ghost in it.
+        menu.Item("Take screenshot" + Shortcut(_registeredShotHotkey),
+                  () => Task.Delay(MenuFadeMs).ContinueWith(_ => _msg.Post(OnScreenshotHotkey),
+                                                            TaskScheduler.Default),
+                  enabled: idle);
+
         if (_ffmpegMissing)
             menu.Item(_downloading ? $"Downloading FFmpeg... {_downloadPct}%" : "Download FFmpeg...",
                       OfferFfmpegDownload, enabled: !_downloading);
         else if (_audioInstalling || MachineProbe.MissingAudioDevice(_cfg, _cfg.Profile) != null)
             menu.Item(_audioInstalling ? "Installing sound add-on..." : "Install sound add-on...",
                       () => OfferAudioAddon(askedByUser: true),
-                      enabled: !_audioInstalling && _state == State.Idle);
+                      enabled: !_audioInstalling && idle);
         menu.Separator();
 
+        // ---- look at what was made ----
         menu.Item("Open recordings folder", OpenOutputFolder);
-
-        var shots = menu.Submenu("Screenshots");
-        shots.Item("Open screenshots folder", OpenScreenshotFolder);
-        shots.Item("Save to folder too  (always copied to clipboard)", ToggleScreenshotSave,
-                   isChecked: _cfg.Screenshot.Save);
-        var shotDir = Environment.ExpandEnvironmentVariables(_cfg.Screenshot.Directory);
-        shots.Item("Folder: " + Shorten(shotDir, 44), ChangeScreenshotFolder,
-                   enabled: _state == State.Idle);
+        // Screenshots go to the clipboard unless saving is on; until then there is no folder
+        // worth opening, and an item that opens an empty one only looks broken.
+        if (_cfg.Screenshot.Save)
+            menu.Item("Open screenshots folder", OpenScreenshotFolder);
         menu.Separator();
 
-        var profiles = menu.Submenu($"Profile: {_cfg.Profile}");
+        // ---- change how it is made ----
+        // Changing things mid-recording would apply to the NEXT recording, which reads as a
+        // no-op and invites a second click. Greyed out says no instead.
+        var rec = menu.Submenu("Recording settings");
+        rec.Info("Saved in " + FolderLabel(_cfg.Output.Directory));
+        rec.Item("Change folder...", ChangeOutputFolder, enabled: idle);
+        rec.Separator();
+        rec.Info("Profile");
         foreach (var name in _cfg.Profiles.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase))
         {
             var backend = _cfg.BackendFor(name).ToString().ToLowerInvariant();
             var broken = MachineProbe.BrokenEncoder(_cfg, name);
             var label = broken == null ? $"{name}  ({backend})" : $"{name}  (no {broken} on this PC)";
-            profiles.Item(label, () => SwitchProfile(name),
-                          // Switching mid-recording would apply to the NEXT recording anyway,
-                          // which reads as a no-op and invites a second click. Say no instead.
-                          enabled: _state == State.Idle && broken == null,
-                          isChecked: string.Equals(name, _cfg.Profile, StringComparison.Ordinal));
+            rec.Item(MenuBuilder.Literal(label), () => SwitchProfile(name),
+                     enabled: idle && broken == null, radio: true,
+                     isChecked: string.Equals(name, _cfg.Profile, StringComparison.Ordinal));
         }
 
-        // The path is what you actually want to see here, not the word "folder".
-        var dir = Environment.ExpandEnvironmentVariables(_cfg.Output.Directory);
-        menu.Item("Recordings folder: " + Shorten(dir, 44), ChangeOutputFolder,
-                  enabled: _state == State.Idle);
-        menu.Item("Edit config file", () => ShellOpen(_cfgPath));
-        menu.Item("Reload config", ReloadConfig);
+        var shots = menu.Submenu("Screenshot settings");
+        bool ownShotFolder = !string.IsNullOrWhiteSpace(_cfg.Screenshot.Directory);
+        shots.Info(!_cfg.Screenshot.Save ? "Copied to the clipboard only"
+                   : ownShotFolder ? "Copied, and saved in " + FolderLabel(_cfg.ScreenshotDirectory)
+                   : "Copied, and saved with the recordings");
+        shots.Item("Change folder...", ChangeScreenshotFolder, enabled: idle);
+        if (ownShotFolder)
+            shots.Item("Use the recordings folder", () => SetScreenshotFolder(null), enabled: idle);
+        shots.Separator();
+        shots.Item("Also save to the folder", ToggleScreenshotSave, isChecked: _cfg.Screenshot.Save);
         menu.Separator();
 
+        // ---- the app itself ----
         menu.Item("Start with Windows", ToggleStartup, isChecked: Startup.IsEnabled());
+        menu.Item("Edit config file", () => ShellOpen(_cfgPath));
+        // Edits are picked up by the file watcher; this is only for when it could not start.
+        if (_watcher == null)
+            menu.Item("Reload config", ReloadConfig);
         menu.Item("Show log", () => ShellOpen(Log.FilePath));
         menu.Separator();
         menu.Item("Quit", Quit);
 
         menu.Show(_msg.Handle);
     }
+
+    /// <summary>Right-aligned after a tab, the way menus show a shortcut. Empty if none is registered.</summary>
+    private static string Shortcut(string hotkey) =>
+        hotkey.Length == 0 ? string.Empty : "\t" + MenuBuilder.Literal(hotkey);
+
+    /// <summary>The path is what you actually want to see, not the word "folder".</summary>
+    private static string FolderLabel(string dir) =>
+        MenuBuilder.Literal(Shorten(Environment.ExpandEnvironmentVariables(dir), 44));
 
     /// <summary>
     /// Writes the choice back to recorder.yaml rather than holding it in memory, so it survives
@@ -277,8 +321,26 @@ internal sealed partial class TrayApp : IDisposable
 
     private static void ShellOpen(string path)
     {
-        try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); }
-        catch (Exception ex) { Log.Write($"could not open {path}: {ex.Message}"); }
+        try
+        {
+            Process.Start(new ProcessStartInfo(path) { UseShellExecute = true })?.Dispose();
+            return;
+        }
+        catch (Exception ex) when (File.Exists(path))
+        {
+            // Plenty of PCs have no handler for .yaml, or one left behind by an uninstalled
+            // editor, which fails as "The system cannot find the file specified". Every
+            // Windows has Notepad, and both the config and the log are plain text.
+            Log.Write($"could not open {path} with its associated program ({ex.Message}); using Notepad");
+        }
+        catch (Exception ex)
+        {
+            Log.Write($"could not open {path}: {ex.Message}");
+            return;
+        }
+
+        try { Process.Start(new ProcessStartInfo("notepad.exe") { ArgumentList = { path } })?.Dispose(); }
+        catch (Exception ex) { Log.Write($"could not open {path} in Notepad: {ex.Message}"); }
     }
 
     private void OpenOutputFolder()
@@ -290,7 +352,7 @@ internal sealed partial class TrayApp : IDisposable
             // "/select,\"D:/Recordings\clip.mp4\"" it parses as far as the drive and opens D:            // instead, with no error. GetFullPath is what turns that into a real Windows path.
             if (_lastOutput != null && File.Exists(_lastOutput))
             {
-                Process.Start("explorer.exe", $"/select,\"{Path.GetFullPath(_lastOutput)}\"");
+                Process.Start("explorer.exe", $"/select,\"{Path.GetFullPath(_lastOutput)}\"")?.Dispose();
                 return;
             }
             var dir = Path.GetFullPath(Environment.ExpandEnvironmentVariables(_cfg.Output.Directory));
@@ -375,27 +437,70 @@ internal sealed partial class TrayApp : IDisposable
 
         _state = State.Selecting;
         UpdateTooltip();
-        try
-        {
-            var windows = WindowList.Snapshot();
-            using var overlay = new SelectorOverlay(_cfg, windows);
-            overlay.ShowModal();
+        RunSelector((r, _) => StartRecording(r), "selection", quiet: false);
+    }
 
-            if (overlay.Result.Cancelled)
-            {
-                _state = State.Idle;
-                UpdateTooltip();
-                return;
-            }
-            StartRecording(overlay.Result);
-        }
-        catch (Exception ex)
+    /// <summary>
+    /// Freezes the screen and lists the windows straight away, while a menu the user wants
+    /// is still open, then shows the selector - after the recorder's own tray menu has closed,
+    /// if the hotkey arrived while it was up. <paramref name="onPicked"/> runs on the UI
+    /// thread for a selection that was not cancelled, and must be done with the frozen screen
+    /// before it returns.
+    /// </summary>
+    private void RunSelector(Action<SelectorResult, FrozenScreen> onPicked, string what, bool quiet)
+    {
+        void Fail(Exception ex)
         {
-            Log.Write("selection failed: " + ex);
-            Sounds.Error();
+            Log.Write($"{what} failed: {ex}");
+            if (!quiet) Sounds.Error();
             _state = State.Idle;
             UpdateTooltip();
         }
+
+        FrozenScreen? frozenOrNull = null;
+        List<WindowInfo> windows;
+        try
+        {
+            // The cached HMONITORs die when a display sleeps, is replugged or changes mode;
+            // WGC then rejects them with E_INVALIDARG for the rest of the session. Selections
+            // are rare enough to re-enumerate every time.
+            Monitors.Refresh();
+            frozenOrNull = new FrozenScreen();
+            windows = WindowList.Snapshot();
+        }
+        catch (Exception ex)
+        {
+            // A whole-desktop bitmap with no finalizer: dropped here, it would never be freed.
+            frozenOrNull?.Dispose();
+            Fail(ex);
+            return;
+        }
+        var frozen = frozenOrNull;
+
+        void Show()
+        {
+            try
+            {
+                SelectorResult r;
+                using (var overlay = new SelectorOverlay(_cfg, windows, frozen))
+                {
+                    overlay.ShowModal();
+                    r = overlay.Result;
+                }
+                if (r.Cancelled)
+                {
+                    _state = State.Idle;
+                    UpdateTooltip();
+                    return;
+                }
+                onPicked(r, frozen);
+            }
+            catch (Exception ex) { Fail(ex); }
+            finally { frozen.Dispose(); }
+        }
+
+        if (MenuBuilder.IsOpen) MenuBuilder.CloseThen(Show);
+        else Show();
     }
 
     // ---------- screenshots ----------
@@ -421,28 +526,11 @@ internal sealed partial class TrayApp : IDisposable
 
         _state = State.Selecting;
         UpdateTooltip();
-        SelectorResult r;
-        try
-        {
-            var windows = WindowList.Snapshot();
-            using var overlay = new SelectorOverlay(_cfg, windows);
-            overlay.ShowModal();
-            r = overlay.Result;
-        }
-        catch (Exception ex)
-        {
-            Log.Write("screenshot selection failed: " + ex);
-            _state = State.Idle;
-            UpdateTooltip();
-            return;
-        }
-        if (r.Cancelled)
-        {
-            _state = State.Idle;
-            UpdateTooltip();
-            return;
-        }
+        RunSelector(TakeScreenshot, "screenshot selection", quiet: true);
+    }
 
+    private void TakeScreenshot(SelectorResult r, FrozenScreen frozen)
+    {
         var target = CaptureTarget.FromVirtualRect(r.VirtualRect, r.WindowTitle, r.Mode,
                                                   out var geomErr, r.Hwnd);
         if (target == null)
@@ -458,6 +546,19 @@ internal sealed partial class TrayApp : IDisposable
         UpdateTooltip();
         var cfg = _cfg;
 
+        // A menu, and a dragged region, come from the screen as it was when the hotkey was
+        // pressed: by now the selector has taken the focus and every open menu has closed.
+        // The exception is a region with draw_mouse on, since the frozen copy has no cursor.
+        // A window and a whole display are still captured live through WGC, which sees a
+        // window even where something else covers it.
+        Shot? frozenShot = null;
+        if (target.Mode == "menu" || (target.Mode == "region" && !cfg.Screenshot.DrawMouse))
+        {
+            var mon = Monitors.ByIndex(target.OutputIndex).Bounds;
+            frozenShot = frozen.Crop(target.Local with { X = mon.X + target.Local.X,
+                                                         Y = mon.Y + target.Local.Y });
+        }
+
         Task.Run(() =>
         {
             Shot? shot = null;
@@ -466,12 +567,19 @@ internal sealed partial class TrayApp : IDisposable
             Exception? error = null;
             try
             {
-                Thread.Sleep(OverlayGoneMs);
-                shot = Screenshot.Grab(target, cfg.Screenshot.DrawMouse);
+                if (frozenShot != null)
+                {
+                    shot = frozenShot;
+                }
+                else
+                {
+                    Thread.Sleep(OverlayGoneMs);
+                    shot = Screenshot.Grab(target, cfg.Screenshot.DrawMouse);
+                }
                 png = Png.FromBgra(shot);
                 if (cfg.Screenshot.Save)
                 {
-                    saved = BuildOutputPath(cfg.Screenshot.Directory, cfg.Screenshot.Filename, "png", target);
+                    saved = BuildOutputPath(cfg.ScreenshotDirectory, cfg.Screenshot.Filename, "png", target);
                     File.WriteAllBytes(saved, png);
                 }
             }
@@ -522,7 +630,7 @@ internal sealed partial class TrayApp : IDisposable
         if (_state != State.Idle) return;
         try
         {
-            var current = Environment.ExpandEnvironmentVariables(_cfg.Screenshot.Directory);
+            var current = Environment.ExpandEnvironmentVariables(_cfg.ScreenshotDirectory);
             var chosen = FolderPicker.Pick(
                 "Where should screenshots be saved?",
                 Directory.Exists(current)
@@ -531,20 +639,32 @@ internal sealed partial class TrayApp : IDisposable
                 _msg.Handle);
             if (string.IsNullOrWhiteSpace(chosen)) return;
 
-            if (Config.TrySetInFile(_cfgPath, "screenshot", "directory",
-                                    $"\"{chosen.Replace('\\', '/')}\"", out var err))
-            {
-                try { Directory.CreateDirectory(chosen); } catch { }
-                Log.Write("screenshots folder set to " + chosen);
-            }
-            else
-            {
-                NotifyQuiet("Could not change folder", err ?? "unknown error");
-            }
+            // Picking the recordings folder itself means "with the recordings": stored as the
+            // empty default, so it keeps following if the recordings folder moves later.
+            var recordings = Path.GetFullPath(Environment.ExpandEnvironmentVariables(_cfg.Output.Directory));
+            bool same = string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(chosen)),
+                                      Path.TrimEndingDirectorySeparator(recordings),
+                                      StringComparison.OrdinalIgnoreCase);
+            SetScreenshotFolder(same ? null : chosen);
         }
         catch (Exception ex)
         {
             Log.Write("folder dialog failed: " + ex.Message);
+        }
+    }
+
+    /// <summary>Null puts screenshots back with the recordings. The watcher reloads the file.</summary>
+    private void SetScreenshotFolder(string? folder)
+    {
+        var value = folder == null ? "\"\"" : $"\"{folder.Replace('\\', '/')}\"";
+        if (Config.TrySetInFile(_cfgPath, "screenshot", "directory", value, out var err))
+        {
+            if (folder != null) { try { Directory.CreateDirectory(folder); } catch { } }
+            Log.Write("screenshots folder set to " + (folder ?? "the recordings folder"));
+        }
+        else
+        {
+            NotifyQuiet("Could not change folder", err ?? "unknown error");
         }
     }
 
@@ -554,10 +674,10 @@ internal sealed partial class TrayApp : IDisposable
         {
             if (_lastScreenshot != null && File.Exists(_lastScreenshot))
             {
-                Process.Start("explorer.exe", $"/select,\"{Path.GetFullPath(_lastScreenshot)}\"");
+                Process.Start("explorer.exe", $"/select,\"{Path.GetFullPath(_lastScreenshot)}\"")?.Dispose();
                 return;
             }
-            var dir = Path.GetFullPath(Environment.ExpandEnvironmentVariables(_cfg.Screenshot.Directory));
+            var dir = Path.GetFullPath(Environment.ExpandEnvironmentVariables(_cfg.ScreenshotDirectory));
             Directory.CreateDirectory(dir);
             ShellOpen(dir);
         }
@@ -704,10 +824,16 @@ internal sealed partial class TrayApp : IDisposable
             CloseHud();
 
             int code = -1;
-            try { code = s.Proc.ExitCode; } catch { }
+            try
+            {
+                s.Proc.WaitForExit();   // it has exited; this drains the async stderr readers
+                code = s.Proc.ExitCode;
+            }
+            catch { }
             Log.Write($"ffmpeg exited unexpectedly with code {code}");
             Log.Write("args: " + Ffmpeg.ArgsToDisplayString(s.Args));
             Log.Write("stderr tail:" + Environment.NewLine + s.StderrTail());
+            s.Proc.Dispose();
             Notify("Recording failed", "ffmpeg exited unexpectedly. See log for details.");
         }
         UpdateTooltip();
@@ -784,7 +910,9 @@ internal sealed partial class TrayApp : IDisposable
         try
         {
             var now = DateTime.UtcNow;
-            var total = Process.GetCurrentProcess().TotalProcessorTime;
+            // Environment.CpuUsage, not Process.GetCurrentProcess(): that allocates a Process
+            // and opens a handle on every call, which here is every HUD repaint.
+            var total = Environment.CpuUsage.TotalTime;
             try { if (!s.Proc.HasExited) total += s.Proc.TotalProcessorTime; } catch { }
 
             if (_cpuSampledUtc != default)
@@ -1186,6 +1314,7 @@ internal sealed partial class TrayApp : IDisposable
 
         _audioInstalling = true;
         _downloadPct = 0;
+        _downloadBar?.Dispose();   // the other download may still have its bar up
         _downloadBar = DownloadBar.TryShow("Downloading sound add-on", () => _downloadPct);
         Log.Write("installing " + AudioAddon.Name);
 
@@ -1273,6 +1402,7 @@ internal sealed partial class TrayApp : IDisposable
         _downloadPct = 0;
         UpdateTooltip();
         Log.Write("downloading ffmpeg to " + dest);
+        _downloadBar?.Dispose();   // the other download may still have its bar up
         _downloadBar = DownloadBar.TryShow("Downloading FFmpeg", () => _downloadPct);
 
         Task.Run(async () =>

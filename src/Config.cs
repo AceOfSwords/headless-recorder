@@ -57,7 +57,12 @@ internal sealed class HudCfg
 internal sealed class ScreenshotCfg
 {
     public bool Save { get; set; }
-    public string Directory { get; set; } = "%USERPROFILE%/Pictures/Screenshots";
+
+    /// <summary>
+    /// Empty means the recordings folder, and follows it when that changes; only a folder
+    /// picked on purpose separates them. Read it through Config.ScreenshotDirectory.
+    /// </summary>
+    public string Directory { get; set; } = string.Empty;
     public string Filename { get; set; } = "{date}_{time}_{window}";
 
     /// <summary>Off by default: a pointer parked over the thing you wanted is the usual result.</summary>
@@ -128,6 +133,11 @@ internal sealed class Config
     public HudCfg Hud { get; set; } = new();
     public CaptureCfg Capture { get; set; } = new();
     public ScreenshotCfg Screenshot { get; set; } = new();
+
+    /// <summary>Where screenshots are saved: their own folder if one was set, else the recordings one.</summary>
+    public string ScreenshotDirectory =>
+        string.IsNullOrWhiteSpace(Screenshot.Directory) ? Output.Directory : Screenshot.Directory;
+
     public Dictionary<string, string> Hotkeys { get; set; } = new()
     {
         ["capture"] = DefaultCaptureHotkey,
