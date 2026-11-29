@@ -14,7 +14,7 @@ internal sealed class FfmpegNotFoundException(string message) : FileNotFoundExce
 /// <summary>
 /// Finds ffmpeg.exe. Everything that runs ffmpeg goes through here.
 ///
-/// A bare name in ffmpeg_path - the default, "ffmpeg" - is looked for beside recorder.exe, in
+/// A bare name in ffmpeg_path - the default, "ffmpeg" - is looked for beside headless-recorder.exe, in
 /// the ffmpeg folder a download creates, and then on PATH, in that order. That first stop is
 /// what makes "unzip both into one folder" a working install for someone who has never heard
 /// of PATH. An explicit path is honoured exactly and never second-guessed: if you point at a
@@ -26,8 +26,7 @@ internal static class FfmpegLocator
     public static string AppDir => Path.Combine(AppContext.BaseDirectory, "ffmpeg");
 
     /// <summary>Where it goes when it is not, e.g. an install under Program Files.</summary>
-    public static string UserDir => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "recorder", "ffmpeg");
+    public static string UserDir => Path.Combine(AppInfo.DataDir, "ffmpeg");
 
     public static string? Resolve(string? configured)
     {
@@ -53,7 +52,7 @@ internal static class FfmpegLocator
         return Path.IsPathRooted(name) || name.IndexOfAny(['\\', '/']) >= 0
             ? new FfmpegNotFoundException($"ffmpeg_path points at {name}, which does not exist")
             : new FfmpegNotFoundException(
-                "ffmpeg was not found beside recorder.exe, in its ffmpeg folder, or on PATH");
+                "ffmpeg was not found beside headless-recorder.exe, in its ffmpeg folder, or on PATH");
     }
 
     private static IEnumerable<string> SearchDirs()
@@ -129,7 +128,7 @@ internal static partial class FfmpegDownload
     public static async Task<string> RunAsync(Action<int> progress, CancellationToken ct = default)
     {
         using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(30) };
-        http.DefaultRequestHeaders.UserAgent.ParseAdd("recorder");
+        http.DefaultRequestHeaders.UserAgent.ParseAdd(AppInfo.Name);
 
         var sums = await http.GetStringAsync(ReleaseUrl + "checksums.sha256", ct).ConfigureAwait(false);
         var pick = StableSharedAsset().Matches(sums)
@@ -257,11 +256,11 @@ internal static class AudioAddon
     public static async Task InstallAsync(Action<int> progress, CancellationToken ct = default)
     {
         using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(30) };
-        http.DefaultRequestHeaders.UserAgent.ParseAdd("recorder");
+        http.DefaultRequestHeaders.UserAgent.ParseAdd(AppInfo.Name);
 
         // A fresh folder of its own: an installer run from a shared temp directory can pick up
         // whatever DLLs happen to be lying next to it.
-        var dir = Path.Combine(Path.GetTempPath(), "recorder-audio-addon-" + Guid.NewGuid().ToString("N"));
+        var dir = Path.Combine(Path.GetTempPath(), AppInfo.Name + "-audio-addon-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
         var setup = Path.Combine(dir, "setup.exe");
         try
@@ -304,9 +303,7 @@ internal static class AudioAddon
     /// "No" is remembered, so a PC set to start recorder with Windows is not asked on every
     /// boot. The tray menu still offers it.
     /// </summary>
-    private static string DeclinedMarker => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "recorder",
-        "audio-addon-declined");
+    private static string DeclinedMarker => Path.Combine(AppInfo.DataDir, "audio-addon-declined");
 
     public static bool WasDeclined => File.Exists(DeclinedMarker);
 

@@ -209,7 +209,7 @@ internal sealed class Config
     }
 
     public static string DefaultPath =>
-        Path.Combine(AppContext.BaseDirectory, "recorder.yaml");
+        Path.Combine(AppContext.BaseDirectory, AppInfo.ConfigFileName);
 
     /// <summary>
     /// Writes the built-in default config to <paramref name="path"/> if nothing is there, so a
@@ -229,7 +229,7 @@ internal sealed class Config
 
             var asm = typeof(Config).Assembly;
             var name = Array.Find(asm.GetManifestResourceNames(),
-                                  n => n.EndsWith("recorder.yaml", StringComparison.OrdinalIgnoreCase));
+                                  n => n.EndsWith(AppInfo.ConfigFileName, StringComparison.OrdinalIgnoreCase));
             if (name == null) { error = "no default config is embedded in this build"; return false; }
 
             using var src = asm.GetManifestResourceStream(name);

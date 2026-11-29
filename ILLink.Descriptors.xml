@@ -13,11 +13,11 @@
      parsed the file and produced an object with nothing in it: "no profiles defined" on a
      config with three profiles.
 
-  Preserving the whole recorder assembly is deliberate rather than lazy. It is 0.16 MB, so
+  Preserving the whole headless-recorder assembly is deliberate rather than lazy. It is 0.16 MB, so
   rooting all of it costs essentially nothing, and it removes a class of failure that is
   silent at build time and only shows up as wrong behaviour at runtime.
 -->
 <linker>
-  <assembly fullname="recorder" preserve="all" />
+  <assembly fullname="headless-recorder" preserve="all" />
   <assembly fullname="YamlDotNet" preserve="all" />
 </linker>

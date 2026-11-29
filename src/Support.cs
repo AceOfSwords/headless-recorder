@@ -92,10 +92,9 @@ internal sealed class Tone
 
 internal static class Log
 {
-    private static readonly string Dir = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "recorder");
+    private static readonly string Dir = AppInfo.DataDir;
 
-    public static string FilePath => Path.Combine(Dir, "recorder.log");
+    public static string FilePath => Path.Combine(Dir, AppInfo.Name + ".log");
 
     private static readonly Lock Gate = new();
 
@@ -212,7 +211,8 @@ internal static class Hotkey
 internal static class Startup
 {
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
-    private const string ValueName = "recorder";
+    private const string ValueName = AppInfo.Name;
+    private const string LegacyValueName = "recorder";
 
     private static string CommandLine =>
         "\"" + Environment.ProcessPath?.Replace("\"", string.Empty) + "\"";
@@ -226,6 +226,25 @@ internal static class Startup
             return !string.IsNullOrEmpty(v);
         }
         catch { return false; }
+    }
+
+    /// <summary>
+    /// Moves a "Start with Windows" entry made under the old name (pointing at the old
+    /// recorder.exe) to the new name and this exe. Tray mode only: a command-line run from a
+    /// build folder must not repoint login at itself. Returns what it did, or null.
+    /// </summary>
+    public static string? MigrateLegacy()
+    {
+        try
+        {
+            using var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(RunKey, writable: true);
+            if (k?.GetValue(LegacyValueName) is not string old) return null;
+            k.DeleteValue(LegacyValueName, throwOnMissingValue: false);
+            if (string.IsNullOrEmpty(Environment.ProcessPath)) return "removed the old Run entry";
+            k.SetValue(ValueName, CommandLine);
+            return $"moved Start with Windows from {old} to {CommandLine}";
+        }
+        catch (Exception ex) { return "could not migrate the Run entry: " + ex.Message.Split('\n')[0]; }
     }
 
     public static bool TrySet(bool enabled, out string? error)

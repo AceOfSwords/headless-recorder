@@ -11,7 +11,7 @@
          minimum is reached behind an ApiInformation check at runtime. -->
     <SupportedOSPlatformVersion>10.0.19041.0</SupportedOSPlatformVersion>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <AssemblyName>recorder</AssemblyName>
+    <AssemblyName>headless-recorder</AssemblyName>
     <RootNamespace>Recorder</RootNamespace>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -68,10 +68,10 @@
   </ItemGroup>
 
   <ItemGroup>
-    <None Include="recorder.yaml" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="headless-recorder.yaml" CopyToOutputDirectory="PreserveNewest" />
     <!-- Also embedded, so the exe can write its own config on first run and a bare
-         recorder.exe is a complete install. The copy above is only for running from bin. -->
-    <EmbeddedResource Include="recorder.yaml" LogicalName="recorder.yaml" />
+         headless-recorder.exe is a complete install. The copy above is only for running from bin. -->
+    <EmbeddedResource Include="headless-recorder.yaml" LogicalName="headless-recorder.yaml" />
   </ItemGroup>
 
 </Project>

@@ -457,7 +457,7 @@ internal static partial class Ffmpeg
         var mon = Monitors.ByIndex(cfg.Capture.Monitor);
         var probe = new CaptureTarget(mon.OutputIndex, new Rectangle(0, 0, 320, 240), "probe", "probe");
         var tmp = Path.Combine(Path.GetTempPath(),
-                               $"recorder-probe-{Guid.NewGuid():N}.{cfg.Output.RecordExt}");
+                               $"{AppInfo.Name}-probe-{Guid.NewGuid():N}.{cfg.Output.RecordExt}");
         // Silence, not the sound card: this checks the argv, and must not fail - or capture
         // whatever is playing - because of the audio device.
         SystemAudio? audio = UsesAudioPipe(cfg.ProfileArgs(profileName)) ? SystemAudio.StartSilence() : null;

@@ -166,7 +166,7 @@ internal sealed class SelectorOverlay : NativeWindow
 
         try
         {
-            CreateHandle("RecorderSelector", Native.WS_EX_TOPMOST | Native.WS_EX_TOOLWINDOW,
+            CreateHandle("HeadlessRecorderSelector", Native.WS_EX_TOPMOST | Native.WS_EX_TOOLWINDOW,
                          Native.WS_POPUP, _virt.X, _virt.Y, _virt.Width, _virt.Height, _cross);
         }
         catch

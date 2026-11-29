@@ -22,7 +22,7 @@ internal sealed class DownloadBar : NativeWindow
         _label = label;
         _percent = percent;
 
-        CreateHandle("RecorderDownloadBar",
+        CreateHandle("HeadlessRecorderDownloadBar",
                      Native.WS_EX_LAYERED | Native.WS_EX_TRANSPARENT | Native.WS_EX_NOACTIVATE |
                      Native.WS_EX_TOOLWINDOW | Native.WS_EX_TOPMOST,
                      Native.WS_POPUP, 0, 0, Width, Height);

@@ -1,0 +1,63 @@
+namespace Recorder;
+
+/// <summary>
+/// The product's one name, matching the repository: headless-recorder. It names the exe, its
+/// config, its data folder (log, downloaded FFmpeg), the singleton mutex and the Run key.
+///
+/// It used to be plain "recorder", and an install from then has state under that name. Each
+/// piece is moved over once, by the first run of the renamed exe, so an update keeps the
+/// user's settings, their downloaded FFmpeg and "Start with Windows".
+/// </summary>
+internal static class AppInfo
+{
+    public const string Name = "headless-recorder";
+    private const string LegacyName = "recorder";
+
+    public static string DataDir => Path.Combine(LocalAppData, Name);
+    public static string ConfigFileName => Name + ".yaml";
+    public const string SingletonMutex = @"Local\" + Name + "-tray-singleton";
+    public const string LegacySingletonMutex = @"Local\" + LegacyName + "-tray-singleton";
+
+    private static string LocalAppData =>
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+
+    /// <summary>
+    /// Moves the old data folder and the old config beside the exe to their new names, if the
+    /// new ones do not exist yet. Runs before anything is logged, because the log lives in the
+    /// folder being moved, so it returns what it did for the caller to log afterwards.
+    /// Never throws: a failed move leaves the old state where it was and starts fresh.
+    /// </summary>
+    public static List<string> MigrateLegacyFiles(string cfgPath)
+    {
+        var done = new List<string>();
+
+        var oldDir = Path.Combine(LocalAppData, LegacyName);
+        try
+        {
+            if (Directory.Exists(oldDir) && !Directory.Exists(DataDir))
+            {
+                Directory.Move(oldDir, DataDir);
+                var oldLog = Path.Combine(DataDir, LegacyName + ".log");
+                if (File.Exists(oldLog)) File.Move(oldLog, Path.Combine(DataDir, Name + ".log"));
+                done.Add($"moved {oldDir} to {DataDir}");
+            }
+        }
+        catch (Exception ex) { done.Add($"could not move {oldDir}: {ex.Message.Split('\n')[0]}"); }
+
+        // Only the default config beside the exe; a --config path is the caller's own.
+        var oldCfg = Path.Combine(AppContext.BaseDirectory, LegacyName + ".yaml");
+        try
+        {
+            if (string.Equals(Path.GetFullPath(cfgPath), Path.GetFullPath(Config.DefaultPath),
+                              StringComparison.OrdinalIgnoreCase) &&
+                !File.Exists(cfgPath) && File.Exists(oldCfg))
+            {
+                File.Move(oldCfg, cfgPath);
+                done.Add($"renamed {oldCfg} to {Path.GetFileName(cfgPath)}");
+            }
+        }
+        catch (Exception ex) { done.Add($"could not rename {oldCfg}: {ex.Message.Split('\n')[0]}"); }
+
+        return done;
+    }
+}

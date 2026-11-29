@@ -135,7 +135,7 @@ when it happened.
 
 State is an explicit machine (Idle → Selecting → Starting → Recording → Stopping), never
 "is the process alive". If FFmpeg dies mid-recording you get the two low error knocks, a balloon, and
-the argv plus stderr tail in `%LOCALAPPDATA%\recorder\recorder.log`.
+the argv plus stderr tail in `%LOCALAPPDATA%\headless-recorder\headless-recorder.log`.
 
 
 ## System audio
@@ -169,7 +169,7 @@ at stop as `queue peak` (7.6s in one x264 test, with every sample delivered).
 Configs written before this used the `virtual-audio-capturer` DirectShow device from
 screen-capture-recorder, and still work. For those only, the tray offers to install it if it
 is missing (a pinned, checksum-verified 58 MB installer, an admin prompt, an unsigned-publisher
-warning). Deleting an old `recorder.yaml` to get the current profiles is worth it.
+warning). Deleting an old `headless-recorder.yaml` to get the current profiles is worth it.
 
 ## No UI framework, and a trimmed binary
 
@@ -305,9 +305,9 @@ read it before changing any trimming setting.
 both of these.** They are the actual regression test:
 
 ```
-recorder --check                 # prints "via dxgi" and the profile list only if COM
+headless-recorder --check                 # prints "via dxgi" and the profile list only if COM
                                  # interop and the YAML reflection both survived
-recorder --record-monitor 0 --seconds 6
+headless-recorder --record-monitor 0 --seconds 6
                                  # exercises WGC, the GPU NV12 converter, the HUD,
                                  # the FFmpeg pipe and the remux, end to end
 ```

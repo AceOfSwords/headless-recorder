@@ -75,7 +75,7 @@ internal sealed partial class TrayApp : IDisposable
         _idleIcon = Icons.MakeCircle(155, 155, 155, solid: false);
         _recIcon = Icons.MakeCircle(225, 60, 55, solid: true);
 
-        _tray = new TrayIcon(_msg.Handle, _idleIcon, "recorder - idle");
+        _tray = new TrayIcon(_msg.Handle, _idleIcon, "headless-recorder - idle");
 
         RegisterHotkeyFromConfig();
         SetupWatcher();
@@ -215,7 +215,7 @@ internal sealed partial class TrayApp : IDisposable
         MenuBuilder.Literal(Shorten(Environment.ExpandEnvironmentVariables(dir), 44));
 
     /// <summary>
-    /// Writes the choice back to recorder.yaml rather than holding it in memory, so it survives
+    /// Writes the choice back to the config file rather than holding it in memory, so it survives
     /// a restart and stays the single source of truth. The file watcher picks the edit up and
     /// reloads, which also re-runs profile validation - the same path as editing it by hand.
     /// </summary>
@@ -302,12 +302,12 @@ internal sealed partial class TrayApp : IDisposable
         string text = _state switch
         {
             State.Recording when _session != null =>
-                $"recorder - recording {DateTime.UtcNow - _session.StartedUtc:hh\\:mm\\:ss}",
-            State.Stopping => "recorder - finalising",
-            State.Selecting => "recorder - selecting",
-            _ when _downloading => $"recorder - downloading FFmpeg {_downloadPct}%",
-            _ when _ffmpegMissing => "recorder - FFmpeg missing",
-            _ => _cfgError != null ? "recorder - CONFIG ERROR" : "recorder - idle",
+                $"headless-recorder - recording {DateTime.UtcNow - _session.StartedUtc:hh\\:mm\\:ss}",
+            State.Stopping => "headless-recorder - finalising",
+            State.Selecting => "headless-recorder - selecting",
+            _ when _downloading => $"headless-recorder - downloading FFmpeg {_downloadPct}%",
+            _ when _ffmpegMissing => "headless-recorder - FFmpeg missing",
+            _ => _cfgError != null ? "headless-recorder - CONFIG ERROR" : "headless-recorder - idle",
         };
         if (text.Length > 63) text = text[..63];
         _tray.SetTip(text);
@@ -1321,13 +1321,13 @@ internal sealed partial class TrayApp : IDisposable
         try
         {
             yes = Native.AskQuietly(_msg.Handle,
-                "Recordings will have no sound: the add-on that lets recorder hear your " +
+                "Recordings will have no sound: the add-on that lets headless-recorder hear your " +
                 "speakers is not installed.\n\n" +
                 $"Install it now? It is the free {AudioAddon.Name} project from GitHub, " +
                 $"{AudioAddon.SizeHint}. Windows will ask for permission, and will say the " +
                 "publisher is unknown because the installer is not signed.\n\n" +
                 "Choose No to record without sound. You can install it later from the tray menu.",
-                "recorder");
+                AppInfo.Name);
         }
         finally { _offerOpen = false; }
 
@@ -1403,11 +1403,11 @@ internal sealed partial class TrayApp : IDisposable
         try
         {
             yes = Native.AskQuietly(_msg.Handle,
-                "recorder needs FFmpeg to record, and it was not found on this PC.\n\n" +
+                "headless-recorder needs FFmpeg to record, and it was not found on this PC.\n\n" +
                 "Download it now? It is a free build from the FFmpeg-Builds project on GitHub, " +
                 $"{FfmpegDownload.SizeHint}, saved to:\n\n{dest}\n\n" +
-                "Or choose No and put ffmpeg.exe next to recorder.exe yourself.",
-                "recorder");
+                "Or choose No and put ffmpeg.exe next to headless-recorder.exe yourself.",
+                AppInfo.Name);
         }
         finally { _offerOpen = false; }
 
@@ -1448,7 +1448,7 @@ internal sealed partial class TrayApp : IDisposable
                 {
                     Log.Write("ffmpeg download failed: " + error);
                     NotifyQuiet("FFmpeg download failed",
-                           error.Message + " You can put ffmpeg.exe next to recorder.exe instead.");
+                           error.Message + " You can put ffmpeg.exe next to headless-recorder.exe instead.");
                     UpdateTooltip();
                     return;
                 }

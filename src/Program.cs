@@ -15,6 +15,14 @@ internal static class Program
             args.RemoveRange(ci, 2);
         }
 
+        // An install from before the rename keeps its state under "recorder". Moved here, before
+        // the first log line, because the log lives in the folder being moved - and not while
+        // the old exe is still running, whose files are in use and whose config it is watching.
+        bool legacyRunning = Mutex.TryOpenExisting(AppInfo.LegacySingletonMutex, out var legacy);
+        legacy?.Dispose();
+        if (!legacyRunning)
+            foreach (var line in AppInfo.MigrateLegacyFiles(cfgPath)) Log.Write("rename: " + line);
+
         if (args.Any(a => a is "--help" or "-h" or "/?"))
         {
             WithConsole(PrintHelp);
@@ -70,18 +78,23 @@ internal static class Program
         // Tray mode. One instance owns the hotkey; a second would silently fail to register it.
         //
         // The singleton check comes BEFORE the config is created, and that order matters. It
-        // used to be the other way round, and deleting recorder.yaml while the tray app was
+        // used to be the other way round, and deleting the config while the tray app was
         // running, then launching it again, did this: the second process wrote a fresh config,
         // hit this check, exited - and the folder prompt, which only fires on the run that
         // created the config, never got its chance. The config was silently back to defaults
         // and the one opportunity to ask had been spent by a process that could not ask.
-        using var mutex = new Mutex(true, "Local\\recorder-tray-singleton", out bool isNew);
-        if (!isNew)
+        using var mutex = new Mutex(true, AppInfo.SingletonMutex, out bool isNew);
+        if (!isNew || legacyRunning)
         {
-            Log.Write("another instance is already running; exiting");
+            Log.Write(legacyRunning
+                ? "the old recorder.exe is still running; quit it from its tray icon first. Exiting"
+                : "another instance is already running; exiting");
             Sounds.Error();
             return 1;
         }
+
+        var runMoved = Startup.MigrateLegacy();
+        if (runMoved != null) Log.Write("rename: " + runMoved);
 
         bool firstRun = EnsureConfig(cfgPath);
 
@@ -124,7 +137,7 @@ internal static class Program
 
             var chosen = FolderPicker.Pick(
                 "Where should recordings be saved?  (asked once - change it later under " +
-                "output.directory in recorder.yaml, or from the tray menu)",
+                "output.directory in headless-recorder.yaml, or from the tray menu)",
                 Directory.Exists(current)
                     ? current
                     : Environment.GetFolderPath(Environment.SpecialFolder.MyVideos));
@@ -162,17 +175,17 @@ internal static class Program
     private static void PrintHelp()
     {
         Console.WriteLine("""
-            recorder - headless region/window screen recorder
+            headless-recorder - window, region and display recorder and screenshot tool
 
-              recorder                          run in the tray (default)
-              recorder --check                  validate config, list displays, dry-run profiles
-              recorder --record-monitor N       record a whole display non-interactively
-              recorder --screenshot-monitor N   screenshot a whole display to the clipboard
-                                                (and the screenshots folder, if saving is on)
-                       [--seconds S]            duration, default 5
-              recorder --download-ffmpeg        fetch FFmpeg from GitHub beside the exe
-              recorder --config <path>          use a specific recorder.yaml
-              recorder --help
+              headless-recorder                          run in the tray (default)
+              headless-recorder --check                  validate config, list displays, dry-run profiles
+              headless-recorder --record-monitor N       record a whole display non-interactively
+                                [--seconds S]            duration, default 5
+              headless-recorder --screenshot-monitor N   screenshot a whole display to the clipboard
+                                                         (and the screenshots folder, if saving is on)
+              headless-recorder --download-ffmpeg        fetch FFmpeg from GitHub beside the exe
+              headless-recorder --config <path>          use a specific config file
+              headless-recorder --help
 
             In tray mode press the configured hotkey, then either click a window or drag a
             region. Press it again to stop.
@@ -282,8 +295,8 @@ internal static class Program
         if (ffmpegExe == null)
         {
             Console.WriteLine("  " + FfmpegLocator.NotFound(cfg.FfmpegPath).Message);
-            Console.WriteLine("  run recorder.exe without arguments to be offered a download, or put");
-            Console.WriteLine("  ffmpeg.exe next to recorder.exe");
+            Console.WriteLine("  run headless-recorder.exe without arguments to be offered a download, or put");
+            Console.WriteLine("  ffmpeg.exe next to headless-recorder.exe");
             Console.WriteLine();
             Console.WriteLine($"log          : {Log.FilePath}");
             Console.WriteLine("RESULT: problems found");

@@ -151,7 +151,7 @@ internal sealed class SystemAudio : IDisposable
     {
         _live = live;
         _zeroOnConnect = zeroOnConnect;
-        var name = $"recorder-audio-{Environment.ProcessId}-{Interlocked.Increment(ref _pipeCounter)}";
+        var name = $"{AppInfo.Name}-audio-{Environment.ProcessId}-{Interlocked.Increment(ref _pipeCounter)}";
         PipePath = @"\\.\pipe\" + name;
         _pipe = new NamedPipeServerStream(name, PipeDirection.Out, 1, PipeTransmissionMode.Byte,
                                           PipeOptions.Asynchronous, 0, 1 << 16);
@@ -450,7 +450,7 @@ internal sealed class SystemAudio : IDisposable
         // overflows into dropped frames. Sleep at the default 15.6 ms timer resolution would
         // add up to 16 ms to every packet, so the resolution is raised while a capture runs.
         // (The large drop seen in testing turned out to be ffmpeg's start-up probe - see
-        // -probesize in recorder.yaml - but this keeps the steady state well inside the margin.)
+        // -probesize in headless-recorder.yaml - but this keeps the steady state well inside the margin.)
         bool fineTimer = timeBeginPeriod(1) == 0;
         try
         {

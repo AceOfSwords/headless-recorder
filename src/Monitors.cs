@@ -78,7 +78,7 @@ internal static class Monitors
     [System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage(
         "Trimming", "IL2050",
         Justification = "The DXGI interfaces are rooted by ILLink.Descriptors.xml and this path " +
-                        "is verified end to end by 'recorder --check', which prints 'via dxgi' " +
+                        "is verified end to end by 'headless-recorder --check', which prints 'via dxgi' " +
                         "only when the vtable calls actually succeeded.")]
     private static List<MonitorTarget> Enumerate()
     {

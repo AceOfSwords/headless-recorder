@@ -152,7 +152,7 @@ internal sealed class MessageWindow : NativeWindow
         // Off-screen rather than message-only (HWND_MESSAGE): a message-only window cannot be
         // the foreground window, and TrackPopupMenu needs a foreground owner or the menu hangs
         // around after you click away from it.
-        CreateHandle("RecorderMessageWindow", Native.WS_EX_TOOLWINDOW, Native.WS_POPUP,
+        CreateHandle("HeadlessRecorderMessageWindow", Native.WS_EX_TOOLWINDOW, Native.WS_POPUP,
                      -32000, -32000, 1, 1);
     }
 

@@ -37,7 +37,7 @@ internal sealed class Hud : NativeWindow
 
         // A layered, click-through, non-activating tool window: the four styles together are
         // what WinForms was assembling from TopMost + Opacity + ShowWithoutActivation.
-        CreateHandle("RecorderHud",
+        CreateHandle("HeadlessRecorderHud",
                      Native.WS_EX_LAYERED | Native.WS_EX_TRANSPARENT | Native.WS_EX_NOACTIVATE |
                      Native.WS_EX_TOOLWINDOW | Native.WS_EX_TOPMOST,
                      Native.WS_POPUP,

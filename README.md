@@ -1,4 +1,4 @@
-# recorder
+# headless-recorder
 
 A screen recorder and screenshot tool for Windows that lives in the tray. Press a hotkey,
 click a window or drag a region, and you have an MP4 or a screenshot on the clipboard. No
@@ -9,7 +9,7 @@ window to manage, no setup, one exe.
 - **Capture open menus**, including right-click menus with submenus open.
 - **Sharp text.** Recordings keep text crisp by default, where most recorders smear it.
 - **A live readout** of time, frame rate and file size that is on screen but not in the video.
-- **One file.** `recorder.exe` writes its own settings and fetches FFmpeg if you do not have it.
+- **One file.** `headless-recorder.exe` writes its own settings and fetches FFmpeg if you do not have it.
 
 ## Requirements
 
@@ -20,17 +20,23 @@ window to manage, no setup, one exe.
 
 ## Install
 
-There is no prebuilt download yet: [build it](#build) from source, or get `recorder.exe` from
-someone who has.
+There is no prebuilt download yet: [build it](#build) from source, or get
+`headless-recorder.exe` from someone who has.
 
-1. Put `recorder.exe` in a folder of its own, for example `C:\Recorder`. It keeps its settings
-   file (`recorder.yaml`) next to itself.
+1. Put `headless-recorder.exe` in a folder of its own, for example `C:\Recorder`. It keeps its
+   settings file (`headless-recorder.yaml`) next to itself.
 2. Run it. The first time, it asks where to save recordings (cancel to use
    `Videos\Recordings`), and offers to download FFmpeg (~90 MB, into an `ffmpeg` folder next to
    the exe) if it cannot find one.
 3. A grey circle appears in the tray. That is the whole app.
 
 To have it start with Windows, tick **Start with Windows** in the tray menu.
+
+**Upgrading from `recorder.exe`.** The app used to be called just `recorder`. Quit the old one
+from its tray icon, put `headless-recorder.exe` in the same folder, run it, and delete
+`recorder.exe`. On its first run it takes over everything the old one had: `recorder.yaml`
+becomes `headless-recorder.yaml`, the log and any downloaded FFmpeg move to
+`%LOCALAPPDATA%\headless-recorder`, and **Start with Windows** is pointed at the new exe.
 
 ## Record a video
 
@@ -119,7 +125,7 @@ exclusive fullscreen; borderless fullscreen is fine. Its position, size and opac
 
 ## Settings
 
-Everything is in `recorder.yaml` next to the exe. Open it with **Edit config file** in the tray
+Everything is in `headless-recorder.yaml` next to the exe. Open it with **Edit config file** in the tray
 menu. Save it and the change applies straight away; a mistake gets two low knocks and the last
 working settings stay in force, so a typo cannot break the hotkey. The file is commented
 throughout. The settings people usually change:
@@ -136,17 +142,17 @@ throughout. The settings people usually change:
 | `profile` | the profile, as in the tray menu |
 
 Your settings file is never rewritten by an update, so new options do not appear in it by
-themselves. To get the current defaults, delete `recorder.yaml` and run the recorder again (it
+themselves. To get the current defaults, delete `headless-recorder.yaml` and run the recorder again (it
 asks for the recordings folder once more), or copy the new parts over from a fresh one.
 
 ## Troubleshooting
 
 - **First look at the log**: **Show log** in the tray menu, or
-  `%LOCALAPPDATA%\recorder\recorder.log`. Two low knocks always mean something is in it.
-- **`recorder --check`** checks the settings, lists your displays and test-runs every profile.
+  `%LOCALAPPDATA%\headless-recorder\headless-recorder.log`. Two low knocks always mean something is in it.
+- **`headless-recorder --check`** checks the settings, lists your displays and test-runs every profile.
 - **The hotkey does nothing in some windows.** Windows does not let a normal program's hotkeys
   reach a program running as administrator. To fix it, start the recorder with Task Scheduler
-  instead of **Start with Windows**: trigger "At log on", action `recorder.exe`, and tick
+  instead of **Start with Windows**: trigger "At log on", action `headless-recorder.exe`, and tick
   **Run with highest privileges**.
 - **The video will not play on a phone or in Safari.** See [the catch](#choosing-a-profile)
   above.
@@ -171,13 +177,13 @@ asks for the recordings folder once more), or copy the new parts over from a fre
 ## Command line
 
 ```
-recorder --check                     validate the config, list displays, test every profile
-recorder --windows                   list the windows the selector would offer
-recorder --record-monitor 0          record a display without the selector
-         [--seconds 6]
-recorder --screenshot-monitor 0      screenshot a display to the clipboard (and folder)
-recorder --download-ffmpeg           fetch FFmpeg into the ffmpeg folder beside the exe
-recorder --config <path>             use a specific recorder.yaml
+headless-recorder --check                   validate the config, list displays, test every profile
+headless-recorder --windows                 list the windows the selector would offer
+headless-recorder --record-monitor 0        record a display without the selector
+                  [--seconds 6]
+headless-recorder --screenshot-monitor 0    screenshot a display to the clipboard (and folder)
+headless-recorder --download-ffmpeg         fetch FFmpeg into the ffmpeg folder beside the exe
+headless-recorder --config <path>           use a specific config file
 ```
 
 ## Build
@@ -187,7 +193,7 @@ dotnet build                     # debug
 dotnet publish -c Release        # single self-contained, trimmed exe, ~11 MB
 ```
 
-Requires the .NET 10 SDK. Only `recorder.exe` needs copying. Before changing anything about
+Requires the .NET 10 SDK. Only `headless-recorder.exe` needs copying. Before changing anything about
 trimming or updating dependencies, read [Trimming](docs/engineering.md#trimming): it explains
 what silently breaks and the two commands that check for it.
 

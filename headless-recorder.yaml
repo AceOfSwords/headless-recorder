@@ -1,10 +1,10 @@
-# recorder.yaml
+# headless-recorder.yaml
 #
 # Reloaded automatically when you save. The selected profile is dry-run for 0.2s on every
 # reload; if it fails you get a double low beep and the last working config stays active,
 # so a typo here cannot break your hotkey.
 #
-# Run  recorder --check  to validate everything and see the exact argv that gets built.
+# Run  headless-recorder --check  to validate everything and see the exact argv that gets built.
 
 output:
   directory: "%USERPROFILE%/Videos/Recordings"
@@ -103,7 +103,7 @@ screenshot:
   filename: "{date}_{time}_{window}"
   draw_mouse: false   # toggled from the tray menu (Screenshot settings)
 
-# A bare name is looked for beside recorder.exe, then in the ffmpeg folder beside it (where the
+# A bare name is looked for beside headless-recorder.exe, then in the ffmpeg folder beside it (where the
 # tray offers to download one if none is found), then on PATH. A full path is used exactly.
 ffmpeg_path: "ffmpeg"
 
