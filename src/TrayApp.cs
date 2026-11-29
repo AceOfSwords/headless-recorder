@@ -45,6 +45,7 @@ internal sealed partial class TrayApp : IDisposable
     private string? _lastOutput;
     private DateTime _lastCfgEvent = DateTime.MinValue;
     private Hud? _hud;
+    private ElevationWatch? _elevationWatch;
 
     // Setup state for a PC that is not the one this was built on - see CheckSetup.
     private bool _ffmpegMissing;
@@ -74,6 +75,7 @@ internal sealed partial class TrayApp : IDisposable
             else OnHotkey();
         };
         _msg.Message += OnTrayMessage;
+        _elevationWatch = ElevationWatch.Start();
 
         _cfg = Config.Load(_cfgPath, out _cfgError);
 
@@ -424,10 +426,9 @@ internal sealed partial class TrayApp : IDisposable
     /// The record-monitor hotkeys: the whole of monitor <paramref name="n"/> at once, with no
     /// selector. The selector is a window that takes the focus, and taking the focus from a
     /// game in exclusive fullscreen drops it to the desktop - so for those, this is the way to
-    /// start. Pressed again, or the capture hotkey, stops it as usual. Monitors are numbered left to right
-    /// as arranged in Display Settings (top to bottom where stacked), the one order a user can
-    /// see; Windows' own display numbers are not reliably readable. A number past the last
-    /// monitor takes the last one, so the hotkeys never do nothing.
+    /// start. Pressed again, or the capture hotkey, stops it as usual. Monitors are numbered
+    /// as <see cref="MonitorsInHotkeyOrder"/> says. A number past the last monitor takes the
+    /// last one, so the hotkeys never do nothing.
     /// </summary>
     private void OnRecordMonitorHotkey(int n)
     {
@@ -436,7 +437,7 @@ internal sealed partial class TrayApp : IDisposable
             case State.Idle:
                 if (!ReadyToRecord()) return;
                 Monitors.Refresh();   // plugged in or out since the last press
-                var ordered = Monitors.All.OrderBy(m => m.Bounds.X).ThenBy(m => m.Bounds.Y).ToList();
+                var ordered = MonitorsInHotkeyOrder();
                 if (ordered.Count == 0)
                 {
                     Log.Write("record monitor: no monitors found");
@@ -446,7 +447,8 @@ internal sealed partial class TrayApp : IDisposable
                 int pick = Math.Min(n, ordered.Count);
                 var mon = ordered[pick - 1];
                 Log.Write($"record monitor {n}: " + (pick == n ? "" : $"only {ordered.Count}, so monitor {pick}: ") +
-                          $"{mon.DeviceName} {mon.Bounds.Width}x{mon.Bounds.Height} at {mon.Bounds.X},{mon.Bounds.Y}");
+                          Describe(mon) + ". In hotkey order: " +
+                          string.Join("; ", ordered.Select((m, i) => $"{i + 1} = {Describe(m)}")));
 
                 // A fullscreen window on that monitor - the game - gets no readout on top of it,
                 // and names the file, which would otherwise carry no title at all.
@@ -466,6 +468,21 @@ internal sealed partial class TrayApp : IDisposable
             default: break;
         }
     }
+
+    /// <summary>
+    /// The main display first, then the rest left to right (top to bottom where stacked).
+    /// Pure left to right was tried first and got a common desk wrong: a portrait screen to the
+    /// left of the main one became monitor 1. Windows' own display numbers would be the ideal,
+    /// but they are not reliably readable; the main display is, it is Display 1 on most PCs,
+    /// and it is the one a game runs on. The main display is the one at the desktop origin.
+    /// </summary>
+    private static List<MonitorTarget> MonitorsInHotkeyOrder() =>
+        Monitors.All.OrderBy(m => m.Bounds.X == 0 && m.Bounds.Y == 0 ? 0 : 1)
+                    .ThenBy(m => m.Bounds.X).ThenBy(m => m.Bounds.Y).ToList();
+
+    private static string Describe(MonitorTarget m) =>
+        $"{m.DeviceName} {m.Bounds.Width}x{m.Bounds.Height} at {m.Bounds.X},{m.Bounds.Y}" +
+        (m.Bounds.X == 0 && m.Bounds.Y == 0 ? " (main)" : "");
 
     // ---------- selection ----------
 
@@ -1604,6 +1621,7 @@ internal sealed partial class TrayApp : IDisposable
     {
         try
         {
+            _elevationWatch?.Dispose();
             if (_registeredHotkey.Length > 0) Win32.UnregisterHotKey(_msg.Handle, HotkeyId);
             if (_registeredShotHotkey.Length > 0) Win32.UnregisterHotKey(_msg.Handle, ScreenshotHotkeyId);
             for (int n = 1; n <= RecordMonitorHotkeys; n++)

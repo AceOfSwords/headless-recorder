@@ -59,8 +59,9 @@ space, or after a time limit you can set. It tells you why, and the file is save
 ### Record a whole screen at once (games in exclusive fullscreen)
 
 Press **Ctrl+Shift+7**, **Ctrl+Shift+8** or **Ctrl+Shift+9** to record monitor 1, 2 or 3
-straight away, with no selection screen. Monitors are numbered left to right, as they are
-arranged in Display Settings. With fewer monitors, a higher number takes the last one, so
+straight away, with no selection screen. Monitor 1 is your main display (the one marked "Make
+this my main display" in Display Settings); the others follow left to right as they are
+arranged there. With fewer monitors, a higher number takes the last one, so
 Ctrl+Shift+9 on a two-monitor desk records monitor 2. Press the same keys again, or
 Ctrl+Shift+5, to stop.
 
