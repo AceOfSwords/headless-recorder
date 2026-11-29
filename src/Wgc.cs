@@ -204,8 +204,11 @@ internal sealed class WgcCapture : IDisposable
     private long _droppedQueueFull;
     private long _sizeMismatches;
     private long _skippedEarly;
-    private long _minFrameTicks;
-    private long _lastKeptTicks = long.MinValue;
+    private long _readbackFailed;
+    private long _discardedAtStop;
+    // The frame limiter, in the 100 ns units of SystemRelativeTime. 0 means no limit.
+    private long _frameInterval;
+    private long _nextDue = long.MinValue;
     private DateTime _startedUtc;
 
     public long FramesCaptured => Interlocked.Read(ref _captured);
@@ -265,10 +268,8 @@ internal sealed class WgcCapture : IDisposable
         try
         {
             cap.StartComThread();
-            cap._minFrameTicks = targetFps > 0
-            ? (long)(System.Diagnostics.Stopwatch.Frequency * 0.8 / targetFps)
-            : 0;
-        cap.ComInvoke(() => cap.Init(t, drawMouse, wantNv12, scale, alignEven));
+            cap._frameInterval = targetFps > 0 ? 10_000_000L / targetFps : 0;
+            cap.ComInvoke(() => cap.Init(t, drawMouse, wantNv12, scale, alignEven));
             return cap;
         }
         catch
@@ -642,18 +643,36 @@ internal sealed class WgcCapture : IDisposable
                 // second against a requested 60. ffmpeg threw the surplus away at the far end -
                 // 791 frames in, 348 in the file - so we were paying full bus cost for frames
                 // that were always going to be discarded. Discard them here instead, before the
-                // copy. The 0.8 slack in _minFrameTicks matters: with an exact 1/fps threshold,
-                // jitter on a source already running AT the target rate rejects every second
-                // frame and halves the capture.
-                if (_minFrameTicks > 0)
+                // copy.
+                //
+                // Frames are kept on a fixed schedule, one per 1/fps, not by the gap since the
+                // last kept frame. The gap rule kept every second frame whenever two refresh
+                // intervals cleared its threshold, so a 60 fps cap let 72 through on a 144 Hz
+                // screen and 45 on a 90 Hz one. A schedule converges on the target whatever
+                // the refresh rate: simulated at 60 to 240 Hz, with and without jitter, it
+                // keeps 60.1. A frame up to a quarter interval early still counts, so a source
+                // already running at the target rate is not halved by jitter. A gap longer
+                // than an interval (a static window sends nothing) restarts the schedule
+                // instead of letting a burst of frames catch up.
+                if (_frameInterval > 0)
                 {
-                    long now = System.Diagnostics.Stopwatch.GetTimestamp();
-                    if (_lastKeptTicks != long.MinValue && now - _lastKeptTicks < _minFrameTicks)
+                    long t = frame.SystemRelativeTime.Ticks;
+                    if (_nextDue != long.MinValue && t < _nextDue - _frameInterval / 4)
                     {
                         Interlocked.Increment(ref _skippedEarly);
                         return;
                     }
-                    _lastKeptTicks = now;
+                    _nextDue = _nextDue == long.MinValue || t - _nextDue > _frameInterval
+                        ? t + _frameInterval
+                        : _nextDue + _frameInterval;
+                }
+
+                // A full queue means ffmpeg is behind. Find that out before paying for the GPU
+                // readback and the copy, not after.
+                if (_queue.Count >= _queue.BoundedCapacity)
+                {
+                    Interlocked.Increment(ref _droppedQueueFull);
+                    return;
                 }
 
                 // Compared against the POOL size, not the crop: the crop is deliberately a
@@ -671,6 +690,7 @@ internal sealed class WgcCapture : IDisposable
                 var buf = Rent();
                 if (!CopyFrame(frame, buf))
                 {
+                    Interlocked.Increment(ref _readbackFailed);
                     _free.Add(buf);
                     return;
                 }
@@ -777,7 +797,7 @@ internal sealed class WgcCapture : IDisposable
     }
 
     /// <summary>
-    /// Drains what is already captured, then closes the pipe. ffmpeg treats EOF on the
+    /// Throws away what is still queued (counted), then closes the pipe. ffmpeg treats EOF on the
     /// rawvideo input as end of stream and finalises the container, which is the job "q" on
     /// stdin does for the ddagrab profiles. stdin is the video here, so "q" must not be sent.
     /// </summary>
@@ -799,7 +819,7 @@ internal sealed class WgcCapture : IDisposable
         // at 3440x1440 that is 158 MB to push through a pipe that is already the bottleneck -
         // seconds of delay after the key was pressed, to append video from before the stop.
         // Whatever is already queued is by definition not wanted.
-        while (_queue.TryTake(out _)) { }
+        while (_queue.TryTake(out var stale)) { _discardedAtStop++; _free.Add(stale); }
         try { _queue.CompleteAdding(); } catch { }
 
         // The writer may be mid-write and blocked on a full pipe; give it a moment, then close
@@ -815,6 +835,8 @@ internal sealed class WgcCapture : IDisposable
         return $"wgc {Width}x{Height} {PixelFormat}: {FramesCaptured} captured, {FramesWritten} written, " +
                $"{FramesDropped} dropped (pipe backed up), {FramesSkippedEarly} skipped (over rate), " +
                $"{SizeMismatches} size mismatches, " +
+               (_readbackFailed > 0 ? $"{_readbackFailed} failed readbacks, " : "") +
+               (_discardedAtStop > 0 ? $"{_discardedAtStop} discarded at stop, " : "") +
                $"{FramesCaptured / secs:F1} fps over {secs:F1}s";
     }
 

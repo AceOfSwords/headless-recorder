@@ -147,7 +147,7 @@ internal sealed class Config
         ["screenshot"] = DefaultScreenshotHotkey,
     };
 
-    public const string DefaultCaptureHotkey = "Ctrl+Shift+F9";
+    public const string DefaultCaptureHotkey = "Ctrl+Shift+5";
     public const string DefaultScreenshotHotkey = "Ctrl+Shift+4";
 
     /// <summary>

@@ -493,12 +493,21 @@ internal static partial class Ffmpeg
         }
     }
 
+    /// <summary>
+    /// True only if <paramref name="outPath"/> now exists and is not empty. Every caller
+    /// deletes the recording on true, so "the command exited 0" is not enough: a blank
+    /// finalize, or a custom one that writes somewhere else, would cost the recording.
+    /// </summary>
     public static bool RunFinalize(Config cfg, string profileName, string inPath, string outPath,
                                   out string log)
     {
-        log = string.Empty;
         var template = cfg.FinalizeFor(profileName);
-        if (string.IsNullOrWhiteSpace(template)) return true;
+        if (string.IsNullOrWhiteSpace(template))
+        {
+            log = "finalize is empty for this profile, so there is nothing to deliver; " +
+                  "set output.deliver_ext to null to keep the recording as it is";
+            return false;
+        }
 
         var vars = new Dictionary<string, string> { ["in"] = inPath, ["out"] = outPath };
         var args = new List<string>(GlobalArgs);
@@ -506,7 +515,14 @@ internal static partial class Ffmpeg
 
         var (ok, output) = RunToCompletion(cfg, args, 300000);
         log = output;
-        return ok;
+        if (!ok) return false;
+
+        bool written;
+        try { written = File.Exists(outPath) && new FileInfo(outPath).Length > 0; }
+        catch { written = false; }
+        if (!written)
+            log = $"finalize exited cleanly but did not write {outPath}" + Environment.NewLine + output;
+        return written;
     }
 
     public static (bool ok, string log) RunToCompletion(Config cfg, List<string> args, int timeoutMs,

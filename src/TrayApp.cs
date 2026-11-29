@@ -1032,6 +1032,9 @@ internal sealed partial class TrayApp : IDisposable
         Sounds.Stop();
 
         var cfg = _cfg;
+        // Taken here, when the key was pressed: the rate below is about the capture, and the
+        // encoder flush and the remux that follow would otherwise count as recording time.
+        var stoppedUtc = DateTime.UtcNow;
         Task.Run(() =>
         {
             // Still synchronous: StopGraceful has to wait on ffmpeg flushing its encoder, and
@@ -1057,7 +1060,7 @@ internal sealed partial class TrayApp : IDisposable
                 }
             }
 
-            ReportRealFrameRate(cfg, s, finalPath);
+            ReportRealFrameRate(cfg, s, finalPath, stoppedUtc);
 
             _msg.Post(() => FinishStop(graceful, remuxOk, finalPath, log));
         });
@@ -1068,11 +1071,12 @@ internal sealed partial class TrayApp : IDisposable
     /// rate whatever really arrived, so without this the only way to notice a degraded capture
     /// is to watch the file and feel the stutter.
     /// </summary>
-    private static void ReportRealFrameRate(Config cfg, RecordingSession s, string finalPath)
+    private static void ReportRealFrameRate(Config cfg, RecordingSession s, string finalPath,
+                                            DateTime stoppedUtc)
     {
         try
         {
-            double secs = (DateTime.UtcNow - s.StartedUtc).TotalSeconds;
+            double secs = (stoppedUtc - s.StartedUtc).TotalSeconds;
             if (secs < 0.5 || !File.Exists(finalPath)) return;
 
             int frames = Ffmpeg.CountVideoFrames(cfg, finalPath);

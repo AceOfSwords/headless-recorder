@@ -538,6 +538,14 @@ internal static class Program
             }
         }
 
+        // A killed ffmpeg can still leave a file that remuxes, missing its tail. This command
+        // is the smoke test after a build, so that is a failure, not an ok with a warning.
+        if (!graceful)
+        {
+            Console.WriteLine("RESULT: problems found (ffmpeg had to be killed; the end of the file may be missing)");
+            return 1;
+        }
+
         Console.WriteLine("RESULT: ok");
         return 0;
     }
