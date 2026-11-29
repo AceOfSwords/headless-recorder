@@ -217,7 +217,13 @@ internal static class Startup
     private static string CommandLine =>
         "\"" + Environment.ProcessPath?.Replace("\"", string.Empty) + "\"";
 
-    public static bool IsEnabled()
+    /// <summary>On by either route: the Run key, or the elevated task (<see cref="ElevatedStartup"/>).</summary>
+    public static bool IsEnabled() => RunValueSet() || ElevatedStartup.Exists;
+
+    /// <summary>True when it starts as administrator, through the scheduled task.</summary>
+    public static bool IsElevated => ElevatedStartup.Exists;
+
+    private static bool RunValueSet()
     {
         try
         {
@@ -226,6 +232,24 @@ internal static class Startup
             return !string.IsNullOrEmpty(v);
         }
         catch { return false; }
+    }
+
+    /// <summary>
+    /// For a copy running as administrator: a Run entry would start the next one without, so it
+    /// becomes the elevated task. Restart as administrator then lasts past the next login.
+    /// Returns what it did, or null.
+    /// </summary>
+    public static string? UpgradeToElevated()
+    {
+        if (!RunValueSet() || ElevatedStartup.Exists) return null;
+        if (!ElevatedStartup.TryCreate(out var err)) return "could not make Start with Windows elevated: " + err;
+        try
+        {
+            using var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(RunKey, writable: true);
+            k?.DeleteValue(ValueName, throwOnMissingValue: false);
+        }
+        catch { }
+        return "Start with Windows now starts it as administrator (scheduled task instead of the Run key)";
     }
 
     /// <summary>
@@ -262,11 +286,21 @@ internal static class Startup
                     error = "the executable path is unknown";
                     return false;
                 }
-                k.SetValue(ValueName, CommandLine);
+                // Running as administrator: start that way next time too, which only the task can.
+                if (ElevationWatch.SelfElevated)
+                {
+                    if (!ElevatedStartup.TryCreate(out error)) return false;
+                    k.DeleteValue(ValueName, throwOnMissingValue: false);
+                }
+                else
+                {
+                    k.SetValue(ValueName, CommandLine);
+                }
             }
             else
             {
                 k.DeleteValue(ValueName, throwOnMissingValue: false);
+                if (ElevatedStartup.Exists && !ElevatedStartup.TryDelete(out error)) return false;
             }
             return true;
         }

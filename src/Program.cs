@@ -102,6 +102,11 @@ internal static class Program
 
         var runMoved = Startup.MigrateLegacy();
         if (runMoved != null) Log.Write("rename: " + runMoved);
+        if (ElevationWatch.SelfElevated)
+        {
+            var upgraded = Startup.UpgradeToElevated();
+            if (upgraded != null) Log.Write(upgraded);
+        }
 
         bool firstRun = EnsureConfig(cfgPath);
 

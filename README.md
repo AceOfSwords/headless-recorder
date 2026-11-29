@@ -170,9 +170,13 @@ asks for the recordings folder once more), or copy the new parts over from a fre
   they have the focus. The recorder notices and catches the keys anyway, and the log says
   "arrived only through polling" when it had to. If they still do nothing, the game probably
   runs as administrator, which no normal program's keys can reach; the log then names it.
-  Choose **Restart as administrator** in the tray menu (one Windows permission prompt). To have
-  it start that way with Windows, use Task Scheduler instead of **Start with Windows**: trigger
-  "At log on", action `headless-recorder.exe`, and tick **Run with highest privileges**.
+  Choose **Restart as administrator** in the tray menu (one Windows permission prompt). With
+  **Start with Windows** on, it then also starts as administrator at every login, through a
+  scheduled task, since Windows never elevates the usual startup entry; the menu item reads
+  **Start with Windows (as administrator)**. Turning that off later needs the recorder to be
+  running as administrator too. Keep the exe under `C:\Program Files` if you use this: in a
+  folder like `C:\Recorder`, anything you run could replace the exe and be started as
+  administrator at the next login without a prompt.
 - **The video will not play on a phone or in Safari.** See [the catch](#choosing-a-profile)
   above.
 - **The readout turns amber (dropped frames).** The PC cannot keep up: record a smaller region,

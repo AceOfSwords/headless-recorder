@@ -208,7 +208,8 @@ internal sealed partial class TrayApp : IDisposable
         menu.Separator();
 
         // ---- the app itself ----
-        menu.Item("Start with Windows", ToggleStartup, isChecked: Startup.IsEnabled());
+        menu.Item(Startup.IsElevated ? "Start with Windows (as administrator)" : "Start with Windows",
+                  ToggleStartup, isChecked: Startup.IsEnabled());
         // For a game that runs as administrator, which no normal program's hotkey can reach.
         if (!ElevationWatch.SelfElevated)
             menu.Item("Restart as administrator", RestartElevated, enabled: idle);
