@@ -14,6 +14,13 @@ internal sealed class SelectorResult
     /// rather than the screen region it occupies; ddagrab has no use for it.
     /// </summary>
     public IntPtr Hwnd { get; set; }
+
+    /// <summary>
+    /// Set by a record-monitor hotkey when a fullscreen window fills that monitor: no on-screen
+    /// readout. It opens over the captured area, and a window on top of a game in exclusive
+    /// fullscreen is what can drop it out of exclusive mode - what those hotkeys exist to avoid.
+    /// </summary>
+    public bool NoHud { get; set; }
 }
 
 /// <summary>

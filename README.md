@@ -56,6 +56,20 @@ lower knock, and an MP4 appears in your recordings folder, named like
 A recording also stops by itself if the window you recorded closes, if the drive gets low on
 space, or after a time limit you can set. It tells you why, and the file is saved normally.
 
+### Record a whole screen at once (games in exclusive fullscreen)
+
+Press **Ctrl+Shift+7**, **Ctrl+Shift+8** or **Ctrl+Shift+9** to record monitor 1, 2 or 3
+straight away, with no selection screen. Monitors are numbered left to right, as they are
+arranged in Display Settings. With fewer monitors, a higher number takes the last one, so
+Ctrl+Shift+9 on a two-monitor desk records monitor 2. Press the same keys again, or
+Ctrl+Shift+5, to stop.
+
+This is the way to record a game in exclusive fullscreen. The selection screen takes the focus,
+and such a game drops to the desktop when it loses it; these keys never take the focus, so the
+game never notices. When a fullscreen game fills the monitor, the file is named after it, and
+the on-screen readout stays hidden (a window on top is what can knock a game out of
+fullscreen), so listen for the knocks to know it started and stopped.
+
 ## Take a screenshot
 
 Press **Ctrl+Shift+4** and select exactly as for a recording. The image goes to the clipboard,
@@ -132,7 +146,7 @@ throughout. The settings people usually change:
 
 | Setting | What it does |
 |---|---|
-| `hotkeys:` `capture`, `screenshot` | the two hotkeys, like `"Ctrl+Shift+5"` |
+| `hotkeys:` `capture`, `screenshot`, `record_monitor_1` to `_3` | the hotkeys, like `"Ctrl+Shift+5"` |
 | `output:` `directory` | where recordings go |
 | `output:` `filename` | the file name pattern |
 | `output:` `max_minutes` | stop automatically after this long (0 = no limit) |

@@ -145,6 +145,9 @@ internal sealed class Config
     {
         ["capture"] = DefaultCaptureHotkey,
         ["screenshot"] = DefaultScreenshotHotkey,
+        ["record_monitor_1"] = "Ctrl+Shift+7",
+        ["record_monitor_2"] = "Ctrl+Shift+8",
+        ["record_monitor_3"] = "Ctrl+Shift+9",
     };
 
     public const string DefaultCaptureHotkey = "Ctrl+Shift+5";

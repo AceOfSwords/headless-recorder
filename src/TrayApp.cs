@@ -12,6 +12,8 @@ internal sealed partial class TrayApp : IDisposable
     private enum State { Idle, Selecting, Starting, Recording, Stopping }
 
     private const int HotkeyId = 1, ScreenshotHotkeyId = 2;
+    // Record monitor 1, 2, 3 (left to right) are ids 11, 12, 13.
+    private const int RecordMonitorHotkeyBase = 10, RecordMonitorHotkeys = 3;
 
     /// <summary>
     /// How long the selection overlay is given to leave the screen before a screenshot is
@@ -38,6 +40,7 @@ internal sealed partial class TrayApp : IDisposable
     private RecordingSession? _session;
     private string _registeredHotkey = string.Empty;
     private string _registeredShotHotkey = string.Empty;
+    private readonly string[] _registeredMonitorHotkeys = [string.Empty, string.Empty, string.Empty];
     private string? _lastScreenshot;
     private string? _lastOutput;
     private DateTime _lastCfgEvent = DateTime.MinValue;
@@ -66,6 +69,8 @@ internal sealed partial class TrayApp : IDisposable
         _msg.HotkeyPressed += id =>
         {
             if (id == ScreenshotHotkeyId) OnScreenshotHotkey();
+            else if (id > RecordMonitorHotkeyBase && id <= RecordMonitorHotkeyBase + RecordMonitorHotkeys)
+                OnRecordMonitorHotkey(id - RecordMonitorHotkeyBase);
             else OnHotkey();
         };
         _msg.Message += OnTrayMessage;
@@ -374,6 +379,9 @@ internal sealed partial class TrayApp : IDisposable
                        ref _registeredHotkey);
         RegisterHotkey(ScreenshotHotkeyId, _cfg.HotkeyFor("screenshot", Config.DefaultScreenshotHotkey),
                        ref _registeredShotHotkey);
+        for (int n = 1; n <= RecordMonitorHotkeys; n++)
+            RegisterHotkey(RecordMonitorHotkeyBase + n, _cfg.HotkeyFor($"record_monitor_{n}", $"Ctrl+Shift+{6 + n}"),
+                           ref _registeredMonitorHotkeys[n - 1]);
     }
 
     private void RegisterHotkey(int id, string combo, ref string registered)
@@ -412,18 +420,68 @@ internal sealed partial class TrayApp : IDisposable
         }
     }
 
+    /// <summary>
+    /// The record-monitor hotkeys: the whole of monitor <paramref name="n"/> at once, with no
+    /// selector. The selector is a window that takes the focus, and taking the focus from a
+    /// game in exclusive fullscreen drops it to the desktop - so for those, this is the way to
+    /// start. Pressed again, or the capture hotkey, stops it as usual. Monitors are numbered left to right
+    /// as arranged in Display Settings (top to bottom where stacked), the one order a user can
+    /// see; Windows' own display numbers are not reliably readable. A number past the last
+    /// monitor takes the last one, so the hotkeys never do nothing.
+    /// </summary>
+    private void OnRecordMonitorHotkey(int n)
+    {
+        switch (_state)
+        {
+            case State.Idle:
+                if (!ReadyToRecord()) return;
+                Monitors.Refresh();   // plugged in or out since the last press
+                var ordered = Monitors.All.OrderBy(m => m.Bounds.X).ThenBy(m => m.Bounds.Y).ToList();
+                if (ordered.Count == 0)
+                {
+                    Log.Write("record monitor: no monitors found");
+                    Sounds.Error();
+                    return;
+                }
+                int pick = Math.Min(n, ordered.Count);
+                var mon = ordered[pick - 1];
+                Log.Write($"record monitor {n}: " + (pick == n ? "" : $"only {ordered.Count}, so monitor {pick}: ") +
+                          $"{mon.DeviceName} {mon.Bounds.Width}x{mon.Bounds.Height} at {mon.Bounds.X},{mon.Bounds.Y}");
+
+                // A fullscreen window on that monitor - the game - gets no readout on top of it,
+                // and names the file, which would otherwise carry no title at all.
+                var fg = Win32.GetForegroundWindow();
+                bool fullscreenThere = fg != IntPtr.Zero && fg != Win32.GetShellWindow() &&
+                                       WindowList.GetVisibleBounds(fg).Contains(mon.Bounds);
+
+                _state = State.Starting;
+                UpdateTooltip();
+                StartRecording(new SelectorResult
+                {
+                    Cancelled = false, Mode = "display", VirtualRect = mon.Bounds, NoHud = fullscreenThere,
+                    WindowTitle = fullscreenThere ? Win32.GetWindowTitle(fg) : string.Empty,
+                });
+                break;
+            case State.Recording: BeginStop(); break;
+            default: break;
+        }
+    }
+
     // ---------- selection ----------
 
-    private void BeginSelection()
+    /// <summary>
+    /// What both ways of starting a recording check first. Without ffmpeg there is nothing to
+    /// record WITH, and finding that out after the selection overlay has been and gone is the
+    /// worst moment to.
+    /// </summary>
+    private bool ReadyToRecord()
     {
-        // Before anything else: without ffmpeg there is nothing to record WITH, and finding
-        // that out after the selection overlay has been and gone is the worst moment to.
         if (FfmpegLocator.Resolve(_cfg.FfmpegPath) == null)
         {
             _ffmpegMissing = true;
             UpdateTooltip();
             OfferFfmpegDownload();
-            return;
+            return false;
         }
         if (_ffmpegMissing)
         {
@@ -436,8 +494,14 @@ internal sealed partial class TrayApp : IDisposable
         {
             Sounds.Error();
             Notify("Config error", _cfgError);
-            return;
+            return false;
         }
+        return true;
+    }
+
+    private void BeginSelection()
+    {
+        if (!ReadyToRecord()) return;
 
         _state = State.Selecting;
         UpdateTooltip();
@@ -779,7 +843,8 @@ internal sealed partial class TrayApp : IDisposable
 
             var session = _session;
             _cpuSampledUtc = default; _cpuPercent = -1;
-            _hud = Hud.TryShow(_cfg.Hud, r.VirtualRect, () => DescribeProgress(session));
+            _hud = r.NoHud ? null : Hud.TryShow(_cfg.Hud, r.VirtualRect, () => DescribeProgress(session));
+            if (r.NoHud) Log.Write("hud: not shown over a fullscreen window (started without the selector)");
 
             var t2 = _session.Target;
             Log.Write($"start {t2.Mode} {t2.Local.Width}x{t2.Local.Height} " +
@@ -1541,6 +1606,9 @@ internal sealed partial class TrayApp : IDisposable
         {
             if (_registeredHotkey.Length > 0) Win32.UnregisterHotKey(_msg.Handle, HotkeyId);
             if (_registeredShotHotkey.Length > 0) Win32.UnregisterHotKey(_msg.Handle, ScreenshotHotkeyId);
+            for (int n = 1; n <= RecordMonitorHotkeys; n++)
+                if (_registeredMonitorHotkeys[n - 1].Length > 0)
+                    Win32.UnregisterHotKey(_msg.Handle, RecordMonitorHotkeyBase + n);
         }
         catch { }
 
