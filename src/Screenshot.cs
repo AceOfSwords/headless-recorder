@@ -7,11 +7,15 @@ namespace Recorder;
 internal sealed record Shot(byte[] Bgra, int Width, int Height);
 
 /// <summary>
-/// Still captures, through the same Windows.Graphics.Capture path the recordings use - which
-/// is the point: clicking a window captures THAT WINDOW, even where something else is on top
-/// of it, rather than whatever happens to be on screen in its rectangle. A whole display is
-/// captured as for a recording. Regions and menus do not come through here: TrayApp crops
-/// them from the FrozenScreen, because a menu has closed by the time the selection is made.
+/// Live captures, through the same Windows.Graphics.Capture path the recordings use - which
+/// is the point: a window is captured as THAT WINDOW, even where something else is on top of
+/// it, rather than whatever happens to be on screen in its rectangle. Only a window, or what a
+/// hotkey takes the moment it is pressed, comes through here. Everything else picked in the
+/// selector is cropped from the FrozenScreen, because by the time a selection is finished the
+/// screen may already show something else.
+///
+/// The cursor is never WGC's. It is drawn in afterwards from a <see cref="CursorSnapshot"/>, so
+/// it is where the pointer was at the press, and it does not depend on WGC's cursor option.
 /// </summary>
 internal static class Screenshot
 {
@@ -20,11 +24,11 @@ internal static class Screenshot
     /// as soon as the session starts, so this is normally well under 100 ms; the timeout is for
     /// a target that never presents (a minimised window, for one).
     /// </summary>
-    public static Shot Grab(CaptureTarget t, bool drawMouse, int timeoutMs = 3000)
+    public static Shot Grab(CaptureTarget t, int timeoutMs = 3000)
     {
         // bgra, native scale, no rate limit, and no even-size alignment: that rounding exists
         // for 4:2:0 video and would only shave a pixel off an odd-sized window here.
-        using var cap = WgcCapture.Create(t, drawMouse, wantNv12: false, scale: 1.0, targetFps: 0,
+        using var cap = WgcCapture.Create(t, drawMouse: false, wantNv12: false, scale: 1.0, targetFps: 0,
                                           alignEven: false);
         var sink = new FirstFrameSink(cap.FrameBytes);
         cap.Start(sink);
@@ -38,6 +42,39 @@ internal static class Screenshot
         {
             cap.StopAndClosePipe(drainTimeoutMs: 200);
         }
+    }
+
+    /// <summary>The whole of one display, without the even-size rounding video needs.</summary>
+    public static CaptureTarget DisplayTarget(MonitorTarget m, string title = "") =>
+        new(m.OutputIndex, new Rectangle(0, 0, m.Bounds.Width, m.Bounds.Height), title, "display");
+
+    /// <summary>
+    /// Every display on one image, laid out as in Display Settings; a gap left by displays of
+    /// different sizes is black. They are captured side by side rather than one after another,
+    /// so they all show the same moment. <paramref name="bounds"/> is where the image sits on
+    /// the virtual desktop.
+    /// </summary>
+    public static Shot GrabAll(IReadOnlyList<MonitorTarget> monitors, out Rectangle bounds)
+    {
+        if (monitors.Count == 0) throw new InvalidOperationException("no displays found");
+        bounds = monitors.Select(m => m.Bounds).Aggregate(Rectangle.Union);
+        if (monitors.Count == 1) return Grab(DisplayTarget(monitors[0]));
+
+        var grabs = monitors.Select(m => Task.Run(() => Grab(DisplayTarget(m)))).ToArray();
+        try { Task.WaitAll(grabs); }
+        catch (AggregateException ae) { throw ae.InnerExceptions[0]; }
+
+        int w = bounds.Width, h = bounds.Height;
+        var all = new byte[w * h * 4];
+        for (int i = 0; i < monitors.Count; i++)
+        {
+            var shot = grabs[i].Result;
+            int ox = monitors[i].Bounds.X - bounds.X, oy = monitors[i].Bounds.Y - bounds.Y;
+            int cw = Math.Min(shot.Width, w - ox), ch = Math.Min(shot.Height, h - oy);
+            for (int y = 0; y < ch; y++)
+                Buffer.BlockCopy(shot.Bgra, y * shot.Width * 4, all, ((oy + y) * w + ox) * 4, cw * 4);
+        }
+        return new Shot(all, w, h);
     }
 
     /// <summary>
@@ -65,6 +102,114 @@ internal static class Screenshot
         public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
         public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
         public override void SetLength(long value) => throw new NotSupportedException();
+    }
+}
+
+/// <summary>
+/// The mouse pointer at one moment - the hotkey press - kept to be drawn into a screenshot
+/// afterwards. The press is where the user was pointing; by the time a selection is finished
+/// the pointer sits on its corner, mostly outside the image. The shape is copied, so it
+/// survives the program that owned it changing or freeing it in the meantime.
+/// </summary>
+internal sealed class CursorSnapshot : IDisposable
+{
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CURSORINFO
+    {
+        public int cbSize, flags;
+        public IntPtr hCursor;
+        public Win32.POINT pt;
+    }
+
+    [DllImport("user32.dll")] private static extern bool GetCursorInfo(ref CURSORINFO ci);
+    [DllImport("user32.dll")] private static extern IntPtr CopyIcon(IntPtr icon);
+    [DllImport("user32.dll")] private static extern bool GetIconInfo(IntPtr icon, out Native.ICONINFO ii);
+    [DllImport("user32.dll")] private static extern bool DestroyIcon(IntPtr icon);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool DrawIconEx(IntPtr dc, int x, int y, IntPtr icon, int w, int h, uint step,
+                                          IntPtr brush, uint flags);
+
+    private const int CURSOR_SHOWING = 1;
+    private const uint DI_NORMAL = 3;
+
+    private IntPtr _icon;
+
+    /// <summary>Where the pointer image's top-left corner was, in virtual-desktop pixels.</summary>
+    private readonly Point _at;
+
+    private CursorSnapshot(IntPtr icon, Point at) { _icon = icon; _at = at; }
+
+    /// <summary>The pointer as it is now; null when it is hidden, as games often keep it.</summary>
+    public static CursorSnapshot? Take()
+    {
+        var ci = new CURSORINFO { cbSize = Marshal.SizeOf<CURSORINFO>() };
+        if (!GetCursorInfo(ref ci) || (ci.flags & CURSOR_SHOWING) == 0 || ci.hCursor == IntPtr.Zero)
+            return null;
+        IntPtr icon = CopyIcon(ci.hCursor);
+        if (icon == IntPtr.Zero) return null;
+
+        int hx = 0, hy = 0;
+        if (GetIconInfo(icon, out var ii))
+        {
+            hx = ii.xHotspot;
+            hy = ii.yHotspot;
+            if (ii.hbmMask != IntPtr.Zero) Native.DeleteObject(ii.hbmMask);
+            if (ii.hbmColor != IntPtr.Zero) Native.DeleteObject(ii.hbmColor);
+        }
+        return new CursorSnapshot(icon, new Point(ci.pt.X - hx, ci.pt.Y - hy));
+    }
+
+    /// <summary>
+    /// Draws the pointer into <paramref name="shot"/>, whose top-left corner was at
+    /// <paramref name="origin"/> on the virtual desktop. A pointer outside the image is
+    /// clipped away. Any thread.
+    /// </summary>
+    public void DrawOnto(Shot shot, Point origin)
+    {
+        int x = _at.X - origin.X, y = _at.Y - origin.Y;
+        // A pointer is at most 256 px square; one wholly outside the image has nothing to draw.
+        if (_icon == IntPtr.Zero || x >= shot.Width || y >= shot.Height || x <= -256 || y <= -256) return;
+
+        var header = new Native.BITMAPINFOHEADER
+        {
+            biSize = (uint)Marshal.SizeOf<Native.BITMAPINFOHEADER>(),
+            biWidth = shot.Width,
+            biHeight = -shot.Height,   // top-down, as Shot is
+            biPlanes = 1,
+            biBitCount = 32,
+            biCompression = Native.BI_RGB,
+        };
+        IntPtr dc = Native.CreateCompatibleDC(IntPtr.Zero);
+        IntPtr dib = Native.CreateDIBSection(dc, ref header, Native.DIB_RGB_COLORS, out IntPtr bits,
+                                             IntPtr.Zero, 0);
+        if (dib == IntPtr.Zero || bits == IntPtr.Zero)
+        {
+            Native.DeleteDC(dc);
+            Log.Write($"cursor not drawn: could not allocate a {shot.Width}x{shot.Height} image");
+            return;
+        }
+        IntPtr old = Native.SelectObject(dc, dib);
+        try
+        {
+            Marshal.Copy(shot.Bgra, 0, bits, shot.Bgra.Length);
+            if (!DrawIconEx(dc, x, y, _icon, 0, 0, 0, IntPtr.Zero, DI_NORMAL))
+                Log.Write($"cursor not drawn: DrawIconEx failed ({Marshal.GetLastPInvokeError()})");
+            Native.GdiFlush();
+            Marshal.Copy(bits, shot.Bgra, 0, shot.Bgra.Length);
+        }
+        finally
+        {
+            _ = Native.SelectObject(dc, old);
+            _ = Native.DeleteObject(dib);
+            _ = Native.DeleteDC(dc);
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_icon == IntPtr.Zero) return;
+        DestroyIcon(_icon);
+        _icon = IntPtr.Zero;
     }
 }
 

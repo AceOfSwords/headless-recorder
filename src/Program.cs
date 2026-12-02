@@ -52,9 +52,10 @@ internal static class Program
         }
 
         int shi = args.IndexOf("--screenshot-monitor");
-        if (shi >= 0)
+        if (shi >= 0 || args.Contains("--screenshot-all"))
         {
-            int monitor = shi + 1 < args.Count && int.TryParse(args[shi + 1], out var m) ? m : 0;
+            int monitor = shi < 0 ? -1
+                        : shi + 1 < args.Count && int.TryParse(args[shi + 1], out var m) ? Math.Max(0, m) : 0;
             EnsureConfig(cfgPath);
             int rc = 0;
             WithConsole(() => rc = ScreenshotMonitor(cfgPath, monitor));
@@ -195,6 +196,7 @@ internal static class Program
                                 [--seconds S]            duration, default 5
               headless-recorder --screenshot-monitor N   screenshot a whole display to the clipboard
                                                          (and the screenshots folder, if saving is on)
+              headless-recorder --screenshot-all         the same, every display on one image
               headless-recorder --download-ffmpeg        fetch FFmpeg from GitHub beside the exe
               headless-recorder --config <path>          use a specific config file
               headless-recorder --help
@@ -283,6 +285,8 @@ internal static class Program
                      {
                          ("hotkey     ", "capture", Config.DefaultCaptureHotkey),
                          ("screenshot ", "screenshot", Config.DefaultScreenshotHotkey),
+                         ("shot all   ", "screenshot_all", Config.DefaultScreenshotAllHotkey),
+                         ("shot window", "screenshot_window", Config.DefaultScreenshotWindowHotkey),
                      })
             {
                 var hk = cfg.HotkeyFor(name, fallback);
@@ -422,21 +426,30 @@ internal static class Program
 
     /// <summary>
     /// The screenshot path without the overlay: capture, PNG, clipboard, file. The clipboard
-    /// needs a window to own it, so one is made for the purpose.
+    /// needs a window to own it, so one is made for the purpose. A negative index is every
+    /// display on one image, as the screenshot_all hotkey takes it.
     /// </summary>
     private static int ScreenshotMonitor(string cfgPath, int monitorIndex)
     {
         var cfg = Config.Load(cfgPath, out var err);
         if (err != null) { Console.WriteLine("config error: " + err); return 1; }
 
-        var mon = Monitors.ByIndex(monitorIndex);
-        var target = CaptureTarget.FromVirtualRect(mon.Bounds, "display" + mon.OutputIndex, "display", out var gerr);
-        if (target == null) { Console.WriteLine("cannot build capture target: " + gerr); return 1; }
-
         try
         {
             var sw = System.Diagnostics.Stopwatch.StartNew();
-            var shot = Screenshot.Grab(target, cfg.Screenshot.DrawMouse);
+            using var cursor = cfg.Screenshot.DrawMouse ? CursorSnapshot.Take() : null;
+            Shot shot;
+            if (monitorIndex < 0)
+            {
+                shot = Screenshot.GrabAll(Monitors.All.ToList(), out var all);
+                cursor?.DrawOnto(shot, all.Location);
+            }
+            else
+            {
+                var mon = Monitors.ByIndex(monitorIndex);
+                shot = Screenshot.Grab(Screenshot.DisplayTarget(mon, "display" + mon.OutputIndex));
+                cursor?.DrawOnto(shot, mon.Bounds.Location);
+            }
             long grabMs = sw.ElapsedMilliseconds;
             var png = Png.FromBgra(shot);
             Console.WriteLine($"captured {shot.Width}x{shot.Height} in {grabMs} ms, " +

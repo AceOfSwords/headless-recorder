@@ -78,10 +78,20 @@ silently, ready to paste anywhere. To also save it as a PNG, turn on **Also save
 under **Screenshot settings** in the tray menu. Screenshots are saved with your recordings
 unless you give them a folder of their own.
 
+What you get is what the selection screen showed: the screen as it was when you pressed the
+keys, so switching to another window straight after clicking does not change the picture. A
+window you click is the exception, captured as itself, even where something else covers it.
+
 **Menus can be captured.** Open a menu (a right-click menu, a tray menu), press
 **Ctrl+Shift+4** and click it. A menu with submenus open is taken whole.
 
+**No selection needed:** **Ctrl+Shift+1** takes every display on one image, and
+**Ctrl+Shift+2** the window that has the focus (every display, if only the desktop has it).
+Both are taken the moment you press the keys, go to the clipboard the same way, work in
+fullscreen games, and also work while recording.
+
 The mouse pointer is left out of screenshots and recordings unless you turn on **Show cursor**.
+In a screenshot it is drawn where it was when you pressed the keys.
 
 ## The tray menu
 
@@ -148,7 +158,7 @@ throughout. The settings people usually change:
 
 | Setting | What it does |
 |---|---|
-| `hotkeys:` `capture`, `screenshot`, `record_monitor_1` to `_3` | the hotkeys, like `"Ctrl+Shift+5"` |
+| `hotkeys:` `capture`, `screenshot`, `screenshot_all`, `screenshot_window`, `record_monitor_1` to `_3` | the hotkeys, like `"Ctrl+Shift+5"` |
 | `output:` `directory` | where recordings go |
 | `output:` `filename` | the file name pattern |
 | `output:` `max_minutes` | stop automatically after this long (0 = no limit) |
@@ -184,8 +194,8 @@ asks for the recordings folder once more), or copy the new parts over from a fre
 - **A yellow border around the recording on Windows 10.** Windows 10 insists on it while a
   window is being captured; Windows 11 does not.
 - **A game shows black in the selector.** Games in exclusive fullscreen can appear black in the
-  selection screen. The recording is fine; for a screenshot, click the game's window rather
-  than dragging a region.
+  selection screen. The recording is fine; for a screenshot, press **Ctrl+Shift+2** while the
+  game has the focus, or **Ctrl+Shift+1**, which need no selection screen.
 
 ## Known limits
 
@@ -193,7 +203,8 @@ asks for the recordings folder once more), or copy the new parts over from a fre
   mid-recording leaves stale edges.
 - A region cannot span two displays.
 - No pause: stop and start again.
-- The screenshot hotkey does nothing while recording.
+- **Ctrl+Shift+4** does nothing while recording (its selection screen would be in the video);
+  Ctrl+Shift+1 and Ctrl+Shift+2 still work.
 - Only classic Windows menus are recognised when you click them. For others, such as the newer
   Windows 11 Explorer menu, drag a region around the menu instead.
 
@@ -205,6 +216,7 @@ headless-recorder --windows                 list the windows the selector would 
 headless-recorder --record-monitor 0        record a display without the selector
                   [--seconds 6]
 headless-recorder --screenshot-monitor 0    screenshot a display to the clipboard (and folder)
+headless-recorder --screenshot-all          the same, every display on one image
 headless-recorder --download-ffmpeg         fetch FFmpeg into the ffmpeg folder beside the exe
 headless-recorder --config <path>           use a specific config file
 ```

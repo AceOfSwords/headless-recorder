@@ -11,17 +11,10 @@ internal sealed partial class TrayApp : IDisposable
 
     private enum State { Idle, Selecting, Starting, Recording, Stopping }
 
-    private const int HotkeyId = 1, ScreenshotHotkeyId = 2;
+    private const int HotkeyId = 1, ScreenshotHotkeyId = 2, ScreenshotAllHotkeyId = 3,
+                      ScreenshotWindowHotkeyId = 4;
     // Record monitor 1, 2, 3 (left to right) are ids 11, 12, 13.
     private const int RecordMonitorHotkeyBase = 10, RecordMonitorHotkeys = 3;
-
-    /// <summary>
-    /// How long the selection overlay is given to leave the screen before a screenshot is
-    /// taken. It has closed by the time the capture starts, but DWM drops it from the
-    /// composited desktop on its next frame, and a display capture taken before that frame
-    /// would still have the dimmed overlay in it.
-    /// </summary>
-    private const int OverlayGoneMs = 120;
 
     /// <summary>How long the tray menu's clicked item takes to fade out (SPI_SELECTIONFADE).</summary>
     private const int MenuFadeMs = 350;
@@ -40,6 +33,10 @@ internal sealed partial class TrayApp : IDisposable
     private RecordingSession? _session;
     private string _registeredHotkey = string.Empty;
     private string _registeredShotHotkey = string.Empty;
+    private string _registeredShotAllHotkey = string.Empty;
+    private string _registeredShotWindowHotkey = string.Empty;
+    // A screenshot hotkey shot (no selector) still being captured or saved.
+    private bool _instantShotBusy;
     private readonly string[] _registeredMonitorHotkeys = [string.Empty, string.Empty, string.Empty];
     private string? _lastScreenshot;
     private string? _lastOutput;
@@ -392,6 +389,11 @@ internal sealed partial class TrayApp : IDisposable
                        ref _registeredHotkey);
         RegisterHotkey(ScreenshotHotkeyId, _cfg.HotkeyFor("screenshot", Config.DefaultScreenshotHotkey),
                        ref _registeredShotHotkey);
+        RegisterHotkey(ScreenshotAllHotkeyId, _cfg.HotkeyFor("screenshot_all", Config.DefaultScreenshotAllHotkey),
+                       ref _registeredShotAllHotkey);
+        RegisterHotkey(ScreenshotWindowHotkeyId,
+                       _cfg.HotkeyFor("screenshot_window", Config.DefaultScreenshotWindowHotkey),
+                       ref _registeredShotWindowHotkey);
         for (int n = 1; n <= RecordMonitorHotkeys; n++)
             RegisterHotkey(RecordMonitorHotkeyBase + n, _cfg.HotkeyFor($"record_monitor_{n}", $"Ctrl+Shift+{6 + n}"),
                            ref _registeredMonitorHotkeys[n - 1]);
@@ -428,6 +430,8 @@ internal sealed partial class TrayApp : IDisposable
     private void DispatchHotkey(int id)
     {
         if (id == ScreenshotHotkeyId) OnScreenshotHotkey();
+        else if (id == ScreenshotAllHotkeyId) OnInstantScreenshot(window: false);
+        else if (id == ScreenshotWindowHotkeyId) OnInstantScreenshot(window: true);
         else if (id > RecordMonitorHotkeyBase && id <= RecordMonitorHotkeyBase + RecordMonitorHotkeys)
             OnRecordMonitorHotkey(id - RecordMonitorHotkeyBase);
         else OnHotkey();
@@ -665,21 +669,152 @@ internal sealed partial class TrayApp : IDisposable
 
         _state = State.Starting;   // ignores both hotkeys until this one is finished
         UpdateTooltip();
-        var cfg = _cfg;
+        bool drawCursor = _cfg.Screenshot.DrawMouse;
 
-        // A menu, and a dragged region, come from the screen as it was when the hotkey was
-        // pressed: by now the selector has taken the focus and every open menu has closed.
-        // The exception is a region with draw_mouse on, since the frozen copy has no cursor.
-        // A window and a whole display are still captured live through WGC, which sees a
-        // window even where something else covers it.
-        Shot? frozenShot = null;
-        if (target.Mode == "menu" || (target.Mode == "region" && !cfg.Screenshot.DrawMouse))
+        // What the selector showed is what is taken: the screen as it was when the hotkey was
+        // pressed. It used to be captured live once the selector closed, which took whatever
+        // was on screen a moment AFTER the click - another window, if the user had already
+        // Alt+Tabbed away - and by then every open menu had closed too.
+        //
+        // A window is the exception, still captured live through WGC: that sees the window
+        // itself even where something else covers it, so switching away does not matter.
+        if (target.Mode == "window" && target.Hwnd != IntPtr.Zero)
         {
-            var mon = Monitors.ByIndex(target.OutputIndex).Bounds;
-            frozenShot = frozen.Crop(target.Local with { X = mon.X + target.Local.X,
-                                                         Y = mon.Y + target.Local.Y });
+            var cursor = drawCursor ? frozen.DetachCursor() : null;
+            DeliverScreenshot(target, () =>
+            {
+                using (cursor)
+                {
+                    var shot = Screenshot.Grab(target);
+                    if (cursor != null) cursor.DrawOnto(shot, WindowList.GetVisibleBounds(target.Hwnd).Location);
+                    return shot;
+                }
+            }, () => { _state = State.Idle; UpdateTooltip(); });
+            return;
         }
 
+        Shot frozenShot;
+        Point origin;
+        try
+        {
+            var mon = Monitors.ByIndex(target.OutputIndex).Bounds;
+            // A display is cropped whole: target.Local is rounded to even sizes for video.
+            var rect = target.Mode == "display"
+                ? mon
+                : target.Local with { X = mon.X + target.Local.X, Y = mon.Y + target.Local.Y };
+            frozenShot = frozen.Crop(rect);
+            origin = Rectangle.Intersect(rect, frozen.Bounds).Location;
+            if (drawCursor) frozen.Cursor?.DrawOnto(frozenShot, origin);
+        }
+        catch (Exception ex)
+        {
+            Log.Write("screenshot failed: " + ex);
+            NotifyQuiet("Screenshot failed", ex.Message);
+            _state = State.Idle;
+            UpdateTooltip();
+            return;
+        }
+        DeliverScreenshot(target, () => frozenShot, () => { _state = State.Idle; UpdateTooltip(); });
+    }
+
+    /// <summary>
+    /// The screenshot hotkeys that need no selector: every display at once, or the focused
+    /// window. Taken the moment the key goes down, through WGC, so a game is captured as it is
+    /// rather than through a selector that would take its focus.
+    ///
+    /// Unlike the selector these also work while recording: nothing appears on screen, so
+    /// nothing can end up in the video.
+    /// </summary>
+    private void OnInstantScreenshot(bool window)
+    {
+        string what = window ? "window screenshot" : "screenshot of all displays";
+        if (_state is not (State.Idle or State.Recording))
+        {
+            Log.Write($"{what} ignored: busy ({_state})");
+            return;
+        }
+        if (_instantShotBusy)
+        {
+            Log.Write($"{what} ignored: the previous one is still being saved");
+            return;
+        }
+
+        var cursor = _cfg.Screenshot.DrawMouse ? CursorSnapshot.Take() : null;
+        IntPtr fg = window ? Win32.GetForegroundWindow() : IntPtr.Zero;
+        if (window && !IsScreenshotWindow(fg))
+        {
+            Log.Write($"{what}: no window has the focus " +
+                      $"('{(fg == IntPtr.Zero ? "" : Win32.GetClassName(fg))}'), so all displays instead");
+            window = false;
+        }
+
+        CaptureTarget target;
+        Func<Shot> grab;
+        try
+        {
+            if (window)
+            {
+                var bounds = WindowList.GetVisibleBounds(fg);
+                target = new CaptureTarget(Monitors.ForRect(bounds).OutputIndex,
+                                           new Rectangle(0, 0, bounds.Width, bounds.Height),
+                                           Win32.GetWindowTitle(fg), "window", fg);
+                grab = () =>
+                {
+                    var shot = Screenshot.Grab(target);
+                    cursor?.DrawOnto(shot, WindowList.GetVisibleBounds(fg).Location);
+                    return shot;
+                };
+            }
+            else
+            {
+                // Not refreshed mid-recording: re-enumerating then has nothing to gain, and a
+                // recording has enough on its plate. Idle, it catches a display replugged since.
+                if (_state == State.Idle) Monitors.Refresh();
+                var monitors = Monitors.All.ToList();
+                var all = monitors.Count == 0 ? Rectangle.Empty
+                        : monitors.Select(m => m.Bounds).Aggregate(Rectangle.Union);
+                target = new CaptureTarget(0, new Rectangle(0, 0, all.Width, all.Height), string.Empty, "all");
+                grab = () =>
+                {
+                    var shot = Screenshot.GrabAll(monitors, out var at);
+                    cursor?.DrawOnto(shot, at.Location);
+                    return shot;
+                };
+            }
+        }
+        catch (Exception ex)
+        {
+            cursor?.Dispose();
+            Log.Write($"{what} failed: {ex}");
+            NotifyQuiet("Screenshot failed", ex.Message);
+            return;
+        }
+
+        _instantShotBusy = true;
+        DeliverScreenshot(target, () => { using (cursor) return grab(); }, () => _instantShotBusy = false);
+    }
+
+    /// <summary>
+    /// A window worth a window screenshot: not the desktop, the taskbar or one of our own,
+    /// all of which are what has the focus when nothing else does.
+    /// </summary>
+    private static bool IsScreenshotWindow(IntPtr h)
+    {
+        if (h == IntPtr.Zero || h == Win32.GetShellWindow() || h == Win32.GetDesktopWindow()) return false;
+        if (Win32.GetWindowThreadProcessId(h, out uint pid) == 0 || pid == (uint)Environment.ProcessId)
+            return false;
+        return Win32.GetClassName(h) is not ("Progman" or "WorkerW" or "Shell_TrayWnd"
+                                             or "Shell_SecondaryTrayWnd");
+    }
+
+    /// <summary>
+    /// The second half of every screenshot: <paramref name="grab"/>, the PNG and the file run
+    /// off the UI thread, and the clipboard - which belongs to the UI thread's window - back on
+    /// it, after <paramref name="done"/>. <paramref name="target"/> names the file and the log line.
+    /// </summary>
+    private void DeliverScreenshot(CaptureTarget target, Func<Shot> grab, Action done)
+    {
+        var cfg = _cfg;
         Task.Run(() =>
         {
             Shot? shot = null;
@@ -688,15 +823,7 @@ internal sealed partial class TrayApp : IDisposable
             Exception? error = null;
             try
             {
-                if (frozenShot != null)
-                {
-                    shot = frozenShot;
-                }
-                else
-                {
-                    Thread.Sleep(OverlayGoneMs);
-                    shot = Screenshot.Grab(target, cfg.Screenshot.DrawMouse);
-                }
+                shot = grab();
                 png = Png.FromBgra(shot);
                 if (cfg.Screenshot.Save)
                 {
@@ -709,8 +836,7 @@ internal sealed partial class TrayApp : IDisposable
             if (_msg.IsDisposed) return;
             _msg.Post(() =>
             {
-                _state = State.Idle;
-                UpdateTooltip();
+                done();
 
                 if (error != null || shot == null || png == null)
                 {
@@ -1694,6 +1820,9 @@ internal sealed partial class TrayApp : IDisposable
             _poller.Dispose();
             if (_registeredHotkey.Length > 0) Win32.UnregisterHotKey(_msg.Handle, HotkeyId);
             if (_registeredShotHotkey.Length > 0) Win32.UnregisterHotKey(_msg.Handle, ScreenshotHotkeyId);
+            if (_registeredShotAllHotkey.Length > 0) Win32.UnregisterHotKey(_msg.Handle, ScreenshotAllHotkeyId);
+            if (_registeredShotWindowHotkey.Length > 0)
+                Win32.UnregisterHotKey(_msg.Handle, ScreenshotWindowHotkeyId);
             for (int n = 1; n <= RecordMonitorHotkeys; n++)
                 if (_registeredMonitorHotkeys[n - 1].Length > 0)
                     Win32.UnregisterHotKey(_msg.Handle, RecordMonitorHotkeyBase + n);

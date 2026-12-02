@@ -92,6 +92,11 @@ selector:
 hotkeys:
   capture: "Ctrl+Shift+5"   # press to select, press again to stop
   screenshot: "Ctrl+Shift+4"   # press to select; the image goes to the clipboard
+  # Screenshots with no selector, taken the moment the keys go down: every display on one
+  # image, and the window that has the focus (all displays when only the desktop has it).
+  # These two also work while recording.
+  screenshot_all: "Ctrl+Shift+1"
+  screenshot_window: "Ctrl+Shift+2"
   # The whole of monitor 1, 2 or 3 at once, with no selector - for games in exclusive
   # fullscreen, which drop to the desktop when the selector takes the focus. Monitor 1 is the
   # main display; the others follow left to right as arranged in Display Settings (top to
@@ -102,8 +107,10 @@ hotkeys:
   record_monitor_3: "Ctrl+Shift+9"
 
 # Still captures, using the same selection as recording: click a window, drag a region, or
-# click bare desktop for the whole display. A window is captured as itself, even where
-# something else covers it. Every screenshot is copied to the clipboard; with save on, a PNG
+# click bare desktop for the whole display. A region or display is taken as the screen was
+# when the hotkey was pressed - what the selector shows. A window is captured as itself,
+# even where something else covers it. The cursor, when shown, is drawn where it was at the
+# press. Every screenshot is copied to the clipboard; with save on, a PNG
 # is written as well. The tray menu toggles save and changes the folder.
 screenshot:
   save: false

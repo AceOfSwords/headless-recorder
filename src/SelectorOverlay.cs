@@ -36,8 +36,24 @@ internal sealed class FrozenScreen : IDisposable
     public Rectangle Bounds { get; }
     public IntPtr Dc => _dc;
 
+    /// <summary>
+    /// The pointer at the same moment, kept apart from the image: the selector draws its own,
+    /// and a second, frozen one in the backdrop would only confuse. Freed with the screen
+    /// unless taken over with <see cref="DetachCursor"/>.
+    /// </summary>
+    public CursorSnapshot? Cursor { get; private set; }
+
+    /// <summary>Hands the cursor over to a caller that outlives this screen, and its freeing too.</summary>
+    public CursorSnapshot? DetachCursor()
+    {
+        var c = Cursor;
+        Cursor = null;
+        return c;
+    }
+
     public FrozenScreen()
     {
+        Cursor = CursorSnapshot.Take();
         Bounds = Native.VirtualScreen;
         IntPtr screen = Native.GetDC(IntPtr.Zero);
         try
@@ -97,6 +113,8 @@ internal sealed class FrozenScreen : IDisposable
 
     public void Dispose()
     {
+        Cursor?.Dispose();
+        Cursor = null;
         if (_disposed || _dc == IntPtr.Zero) return;
         _disposed = true;
         _ = Native.SelectObject(_dc, _old);
