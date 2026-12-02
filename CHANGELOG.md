@@ -9,6 +9,18 @@ in [docs/engineering.md](docs/engineering.md#releasing).
 
 ## Unreleased
 
+## 0.2.1 - 2026-12-02
+
+- On AMD RX 9000 cards, 0.2.0 started with a config error for the default profile, `wgc`,
+  although the card records with it fine. The startup check of the profile was testing a
+  frame too small for these cards; it now tests a realistic one.
+- Recording a very small region with a graphics-card profile no longer fails (or, on some
+  AMD cards, makes the driver reset). A selection smaller than 640x360 is recorded centred in
+  a black frame that size, which these encoders need; nothing outside the selection is
+  recorded.
+- `--record-monitor` takes `--region x,y,w,h` to record part of a display from the command
+  line.
+
 ## 0.2.0 - 2026-12-02
 
 - The default profile is now `wgc`, the AMD graphics-card encoder, which costs a game almost
