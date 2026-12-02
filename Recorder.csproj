@@ -12,6 +12,9 @@
     <SupportedOSPlatformVersion>10.0.19041.0</SupportedOSPlatformVersion>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <AssemblyName>headless-recorder</AssemblyName>
+    <!-- Overridden by the release workflow from the git tag (v0.2.0 -> 0.2.0), so the tag is
+         the one place a version is written. See "Releasing" in docs/engineering.md. -->
+    <Version>0.0.0-dev</Version>
     <RootNamespace>Recorder</RootNamespace>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>

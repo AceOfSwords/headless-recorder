@@ -101,6 +101,9 @@ internal static class Program
             return 1;
         }
 
+        Log.Write($"{AppInfo.Name} {AppInfo.Version} starting" +
+                  (ElevationWatch.SelfElevated ? " (as administrator)" : string.Empty));
+
         var runMoved = Startup.MigrateLegacy();
         if (runMoved != null) Log.Write("rename: " + runMoved);
         if (ElevationWatch.SelfElevated)
@@ -187,6 +190,7 @@ internal static class Program
 
     private static void PrintHelp()
     {
+        Console.WriteLine($"headless-recorder {AppInfo.Version}");
         Console.WriteLine("""
             headless-recorder - window, region and display recorder and screenshot tool
 
@@ -266,6 +270,7 @@ internal static class Program
     {
         bool allOk = true;
 
+        Console.WriteLine($"version      : {AppInfo.Version}");
         Console.WriteLine($"config       : {cfgPath}");
         Console.WriteLine($"  exists     : {File.Exists(cfgPath)}");
 

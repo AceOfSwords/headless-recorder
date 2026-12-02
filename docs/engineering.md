@@ -311,3 +311,35 @@ headless-recorder --record-monitor 0 --seconds 6
                                  # exercises WGC, the GPU NV12 converter, the HUD,
                                  # the FFmpeg pipe and the remux, end to end
 ```
+
+## Releasing
+
+Releases are built by GitHub, not on anyone's PC: pushing a tag runs
+`.github/workflows/release.yml`, which builds the exe from that commit and publishes it on the
+Releases page. The tag is the only place the version is written. The workflow passes it to the
+build, so the exe's file properties, `--check`, `--help` and the first line of each run in the
+log all say which release it is. A local build says `0.0.0-dev`.
+
+1. In `CHANGELOG.md`, rename `## Unreleased` to the new version and today's date, like
+   `## 0.2.0 - 2026-12-20`, and add a new, empty `## Unreleased` above it.
+2. Commit, then tag and push:
+
+   ```
+   git tag v0.2.0
+   git push origin main v0.2.0
+   ```
+
+3. Watch it under the repository's **Actions** tab; it takes a few minutes. The release appears
+   on the **Releases** page with the exe attached.
+
+The workflow refuses to release a tag that has no section in `CHANGELOG.md`, or an empty one,
+so the notes cannot be forgotten. A tag with a suffix, like `v0.2.0-beta.1`, is published as a
+pre-release, which the Releases page does not offer as the latest version.
+
+To redo a failed release, delete the tag on both sides (`git tag -d v0.2.0` and
+`git push origin :refs/tags/v0.2.0`), plus the release on GitHub if one was created, fix the
+problem, and tag again.
+
+The trimming checks above are not part of the workflow: GitHub's build machines have no
+display to record. Run them on a real PC before tagging, after any change to trimming or to the
+packages.

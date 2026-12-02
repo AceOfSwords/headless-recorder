@@ -1,3 +1,5 @@
+using System.Reflection;
+
 namespace Recorder;
 
 /// <summary>
@@ -12,6 +14,22 @@ internal static class AppInfo
 {
     public const string Name = "headless-recorder";
     private const string LegacyName = "recorder";
+
+    /// <summary>
+    /// The release this exe was built as, like "0.2.0". The release workflow sets it from the
+    /// git tag; a local build says "0.0.0-dev". The commit hash the SDK appends after a '+'
+    /// is cut to seven characters, enough to find the commit.
+    /// </summary>
+    public static string Version { get; } = ReadVersion();
+
+    private static string ReadVersion()
+    {
+        var v = typeof(AppInfo).Assembly
+                    .GetCustomAttribute<AssemblyInformationalVersionAttribute>()
+                    ?.InformationalVersion ?? "unknown";
+        int plus = v.IndexOf('+');
+        return plus >= 0 && v.Length > plus + 8 ? v[..(plus + 8)] : v;
+    }
 
     public static string DataDir => Path.Combine(LocalAppData, Name);
     public static string ConfigFileName => Name + ".yaml";

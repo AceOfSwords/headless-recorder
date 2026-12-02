@@ -1,0 +1,87 @@
+# Pushing a tag like v0.2.0 builds headless-recorder.exe and publishes it as a GitHub release,
+# with that version's section of CHANGELOG.md as the release notes. The steps for a release
+# are in docs/engineering.md, under "Releasing".
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write   # to create the release
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      # First, so a tag with no notes fails in seconds rather than after the build.
+      - name: Read this version's notes from CHANGELOG.md
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          if ($tag -notmatch '^v(\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?)$') {
+            throw "Tag '$tag' is not a version like v0.2.0 or v0.2.0-beta.1"
+          }
+          $version = $Matches[1]
+
+          $lines = Get-Content CHANGELOG.md
+          $heading = $lines | Select-String -Pattern "^## $([regex]::Escape($version))(\s|$)" |
+                     Select-Object -First 1
+          if (-not $heading) {
+            throw "CHANGELOG.md has no '## $version' section. Rename '## Unreleased' to it first."
+          }
+          $after = @($lines | Select-Object -Skip $heading.LineNumber)
+          $next = $after | Select-String -Pattern '^## ' | Select-Object -First 1
+          $section = if ($next) { $after | Select-Object -First ($next.LineNumber - 1) } else { $after }
+          $notes = ($section -join "`n").Trim()
+          if (-not $notes) { throw "The '## $version' section of CHANGELOG.md is empty" }
+
+          Set-Content -Path changes.md -Value $notes -Encoding utf8
+          "VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Build
+        shell: pwsh
+        run: |
+          dotnet publish Recorder.csproj -c Release -p:Version=$env:VERSION -o publish
+          if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed" }
+          $exe = Get-Item publish/headless-recorder.exe
+          $product = $exe.VersionInfo.ProductVersion
+          if (-not $product.StartsWith($env:VERSION)) {
+            throw "The exe says version '$product', expected $env:VERSION"
+          }
+          "Built $($exe.Name), $([math]::Round($exe.Length / 1MB, 1)) MB, version $product"
+
+      - name: Publish the release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $hash = (Get-FileHash publish/headless-recorder.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $notes = (Get-Content changes.md -Raw).Trim() + @"
+
+
+          ---
+
+          **To install**, download ``headless-recorder.exe`` below, put it in a folder of its own
+          (for example ``C:\Recorder``) and run it. To upgrade, quit the old one from its tray icon
+          and replace the exe; your settings are kept.
+
+          The first time, Windows may say "Windows protected your PC", because the exe is not
+          code-signed: click **More info**, then **Run anyway**. FFmpeg is not included; the
+          recorder offers to download it on first run.
+
+          SHA-256: ``$hash``
+          "@
+          Set-Content -Path notes.md -Value $notes -Encoding utf8
+
+          $flags = @()
+          if ($env:VERSION.Contains('-')) { $flags += '--prerelease' }
+          gh release create $env:GITHUB_REF_NAME publish/headless-recorder.exe `
+            --title "headless-recorder $env:VERSION" --notes-file notes.md --verify-tag @flags
+          if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }

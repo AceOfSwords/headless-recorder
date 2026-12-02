@@ -20,12 +20,14 @@ window to manage, no setup, one exe.
 
 ## Install
 
-There is no prebuilt download yet: [build it](#build) from source, or get
-`headless-recorder.exe` from someone who has.
+Download `headless-recorder.exe` from the
+[latest release](https://github.com/AceOfSwords/headless-recorder/releases/latest), or
+[build it](#build) from source. What changed in each version is in [CHANGELOG.md](CHANGELOG.md).
 
 1. Put `headless-recorder.exe` in a folder of its own, for example `C:\Recorder`. It keeps its
    settings file (`headless-recorder.yaml`) next to itself.
-2. Run it. The first time, it asks where to save recordings (cancel to use
+2. Run it. If Windows says "Windows protected your PC", click **More info**, then **Run
+   anyway**: the exe is not code-signed, which is all that warning is about. The first time, it asks where to save recordings (cancel to use
    `Videos\Recordings`), and offers to download FFmpeg (~90 MB, into an `ffmpeg` folder next to
    the exe) if it cannot find one.
 3. A grey circle appears in the tray. That is the whole app.
@@ -228,7 +230,9 @@ dotnet build                     # debug
 dotnet publish -c Release        # single self-contained, trimmed exe, ~11 MB
 ```
 
-Requires the .NET 10 SDK. Only `headless-recorder.exe` needs copying. Before changing anything about
+Requires the .NET 10 SDK. Only `headless-recorder.exe` needs copying. The downloads on the
+Releases page are built by GitHub when a version tag is pushed; see
+[Releasing](docs/engineering.md#releasing). Before changing anything about
 trimming or updating dependencies, read [Trimming](docs/engineering.md#trimming): it explains
 what silently breaks and the two commands that check for it.
 
