@@ -5,14 +5,20 @@ VMAF, so configs can be compared at equal *quality* rather than at equal setting
 
 ## Make a reference
 
-Must be lossless, and must contain representative motion. A static desktop compresses to
-almost nothing and tells you nothing.
+Must be lossless, must be 4:4:4, and must contain representative motion. A static desktop
+compresses to almost nothing and tells you nothing. 4:4:4 because the `chroma_db` column
+compares colour at the reference's resolution: against a 4:2:0 reference, the loss the GPU
+profiles take from halving the colour has already happened in the reference and is invisible.
 
 ```
-ffmpeg -f lavfi -i "ddagrab=output_idx=0:framerate=60:video_size=1920x1080:offset_x=0:offset_y=0" \
-  -t 30 -vf "hwdownload,format=bgra,format=yuv420p,setparams=colorspace=bt709:range=pc" \
-  -c:v libx264 -preset ultrafast -qp 0 D:/ref.mkv
+ffmpeg -f lavfi -i "ddagrab=output_idx=0:framerate=60" -t 20 \
+  -vf "hwdownload,format=bgra,scale=out_range=full:out_color_matrix=bt709,format=yuv444p,setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=pc" \
+  -c:v libx264 -preset ultrafast -qp 0 D:/ref444.mkv
 ```
+
+Lossless x264 at full resolution costs several cores while it runs, so record it somewhere a
+hitch does not matter - standing in town with the UI open - rather than mid-fight. Include
+text: UI, chat, tooltips. That is what the chroma rows are about.
 
 ## Run
 

@@ -117,22 +117,28 @@ menu. Profiles your PC cannot run are greyed out.
 
 | You are recording | Profile |
 |---|---|
-| Apps, browser, desktop, anything with text *(default)* | `wgc_x264` |
-| Games, on an AMD graphics card | `wgc` |
-| Games, smaller files, on an AMD card | `wgc_small` |
+| Games and anything else, on an AMD graphics card *(default)* | `wgc` |
+| The same, smaller files | `wgc_small` |
 | Games, on an NVIDIA card | `wgc_nvenc` |
 | Games, on Intel graphics | `wgc_qsv` |
+| Code, terminals, coloured text that must stay exact | `wgc_desktop` |
 
-**Why the default uses the CPU.** Windows draws text with thin coloured edges to make it look
+Without an AMD card the default cannot run, and the recorder switches by itself to the first
+profile that works on your PC, and tells you so.
+
+**When to use `wgc_desktop`.** Windows draws text with thin coloured edges to make it look
 sharp. Most video stores colour at a quarter of the resolution, which turns those edges into a
-muddy, washed-out blur. `wgc_x264` keeps full colour (called 4:4:4), so text looks as it did on
-screen. Graphics-card encoders cannot do this, at least on AMD, which is why games use them
-instead: they cost the game almost nothing, and in a game nobody notices the colour detail.
+muddy, washed-out blur: small coloured text, like code in an editor, comes out grubby.
+`wgc_desktop` keeps full colour (called 4:4:4), so text looks as it did on screen. Graphics-card
+encoders cannot do this, at least on AMD, so `wgc_desktop` encodes on the CPU instead. That
+costs several cores - fine on a desktop, but not while playing, which is why games use `wgc`:
+it costs the game almost nothing, and game text is not drawn that way, so it loses nothing
+you can see.
 
 **The catch is playback.** Full-colour videos play in VLC, mpv and other FFmpeg-based desktop
 players, but not on iPhones, in Safari or in the Windows Films & TV app. If a recording has to
-play there, use one of the game profiles, or change `yuv444p` to `yuv420p` in the `wgc_x264`
-profile in the config file.
+play there, use `wgc`, or change `yuv444p` to `yuv420p` in the `wgc_desktop` profile in the
+config file.
 
 ## Sound
 

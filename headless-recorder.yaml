@@ -60,7 +60,7 @@ capture:
   # bgra is the older path. Use it only to compare, or if nv12 misbehaves; the recorder already
   # falls back to it by itself when the video processor is unavailable, and logs when it does.
   #
-  # A profile that encodes 4:4:4 (-pix_fmt yuv444p, such as wgc_x264) always gets bgra,
+  # A profile that encodes 4:4:4 (-pix_fmt yuv444p, such as wgc_desktop) always gets bgra,
   # whatever this says: nv12 has already thrown away the colour detail 4:4:4 exists to keep.
   # scale below has no effect on bgra frames.
   pixel_format: nv12
@@ -122,10 +122,13 @@ screenshot:
 # tray offers to download one if none is found), then on PATH. A full path is used exactly.
 ffmpeg_path: "ffmpeg"
 
-# wgc_x264 by default: x264 on the CPU in 4:4:4, the one profile that keeps text as it
-# was on screen (see the profile itself). For games, switch to wgc in the tray menu: the AMD
-# encoder costs the game almost nothing, at the price of 4:2:0 colour.
-profile: wgc_x264
+# wgc by default: the AMD encoder, which costs a game almost nothing. On a PC without an AMD
+# card the recorder moves on by itself to the first profile below whose encoder works.
+# For desktop work where small coloured text must stay exact - code, terminals, track lists -
+# switch to wgc_desktop in the tray menu: x264 on the CPU in 4:4:4, the one profile that keeps
+# ClearType text as it was on screen. It costs several cores, which is why it is not the
+# default: that is affordable on a desktop and not under a game.
+profile: wgc
 
 # Run after a clean stop. {in} is the recorded file, {out} the delivery file.
 finalize: "-i {in} -c copy -movflags +faststart {out}"
@@ -188,6 +191,8 @@ finalize_overrides:
 #    x264 medium crf24 was SMALLER (19.3 MB vs 22.1 MB) at VMAF 93.1. Don't downscale;
 #    raise the QP instead, or drag a tighter region.
 #  * -g 120 costs +2.5% with VMAF unchanged, so keyframes every 2s are effectively free.
+#    Measured later at 3440x1440 on PoE2, -g 240 was 5-9% smaller than -g 120 at equal VMAF,
+#    and a keyframe qp 2 below the P-frames gained more on top; the AMD profiles use both.
 #  * Denoise does not help this content (2.49 -> 2.44 MB); it is not noise-limited.
 #  * setparams must precede the encoder or AMF tags output colour_space=gbr and players
 #    guess the matrix wrong. Output-side -colorspace cannot fix it.
@@ -268,23 +273,31 @@ profiles:
   # docs/engineering.md. cqp22 costs 235-278 MB per 30s at this resolution for VMAF 99.4, which
   # is more fidelity than the content can show; cqp26 scores 96.4 for 138 MB. Everything below cqp26
   # starts losing visible detail in motion.
+  #
+  # Keyframes at qp 24 and every 4s (-g 240) instead of qp 26 every 2s. MEASURED on 20s of
+  # Path of Exile 2 at 3440x1440 against a lossless 4:4:4 reference: 25.84 MB and VMAF 93.73,
+  # against 27.55 MB and 93.30 for flat cqp26 at -g 120 - smaller and better at once, about
+  # 15% smaller at equal quality, and sharper on UI text. The same held at qp 22 and qp 30.
+  # Fewer keyframes, each one better, which every frame after it predicts from. The cost is
+  # seeking and cutting in 4s steps rather than 2s.
   wgc: >-
     -f rawvideo -pixel_format {pixfmt} -video_size {w}x{h} -framerate {fps}
     -use_wallclock_as_timestamps 1 -i -
     -f f32le -ar {arate} -ac {achannels} -probesize 32 -i {audio}
     -vf setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=pc
-    -c:v hevc_amf -usage transcoding -quality quality -rc cqp -qp_i 26 -qp_p 26 -bf 0 -g 120
+    -c:v hevc_amf -usage transcoding -quality quality -rc cqp -qp_i 24 -qp_p 26 -bf 0 -g 240
     -fps_mode vfr
     -c:a aac -b:a 256k -ac 2
 
   # Same path, cqp30: about 78 MB per 30s at 3440x1440, VMAF 88.9. Visibly softer in heavy
-  # motion. For long sessions where the file size matters more than the detail.
+  # motion. For long sessions where the file size matters more than the detail. Keyframes
+  # tuned as in wgc: on the same PoE2 clip, 13.56 MB and VMAF 88.19 against 14.72 MB and 87.49.
   wgc_small: >-
     -f rawvideo -pixel_format {pixfmt} -video_size {w}x{h} -framerate {fps}
     -use_wallclock_as_timestamps 1 -i -
     -f f32le -ar {arate} -ac {achannels} -probesize 32 -i {audio}
     -vf setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=pc
-    -c:v hevc_amf -usage transcoding -quality quality -rc cqp -qp_i 30 -qp_p 30 -bf 0 -g 120
+    -c:v hevc_amf -usage transcoding -quality quality -rc cqp -qp_i 28 -qp_p 30 -bf 0 -g 240
     -fps_mode vfr
     -c:a aac -b:a 256k -ac 2
 
@@ -325,19 +338,25 @@ profiles:
     -fps_mode vfr
     -c:a aac -b:a 256k -ac 2
 
-  # THE DEFAULT. x264 on the CPU: works everywhere, costs several cores at
-  # high resolutions - drag a smaller region if frames drop. H.264, so no hvc1 finalize tag.
+  # FOR DESKTOP TEXT. x264 on the CPU: works on any PC, and is the last resort when no GPU
+  # encoder above works. Costs several cores at high resolutions - affordable on a desktop,
+  # not under a game. H.264, so no hvc1 finalize tag.
   #
   # 4:4:4, unlike the GPU profiles above, for sharp text. Windows draws text with ClearType,
   # which puts thin coloured fringes on each letter's edges. 4:2:0 keeps one colour per 2x2
   # block of pixels and averages those fringes into a muddy, washed-out halo; 4:4:4 keeps a
-  # colour per pixel, and the text comes out as it was on screen, for about 15% more data.
-  # The GPU profiles stay 4:2:0 because the AMD encoders cannot do anything else.
+  # colour per pixel, and the text comes out as it was on screen. The GPU profiles stay 4:2:0
+  # because the AMD encoders cannot do anything else.
+  #
+  # MEASURED on syntax-coloured code in an editor at 3440x1440: chroma SSIM over the text
+  # was 14.6 dB here against 10.1 for wgc, and no 4:2:0 encode passed ~11 dB at any bitrate;
+  # x264 in 4:2:0 scored 10.0, so the whole gain is 4:4:4. In a game it is not worth it: PoE2's
+  # own UI font is not ClearType, and the difference on its text could not be seen.
   #
   # The catch is playback. H.264 4:4:4 plays in VLC, mpv and ffmpeg-based players; Safari,
   # iPhones, the Windows Films & TV app and some phone players refuse it. If a recording has
   # to play there, change yuv444p to yuv420p below.
-  wgc_x264: >-
+  wgc_desktop: >-
     -f rawvideo -pixel_format {pixfmt} -video_size {w}x{h} -framerate {fps}
     -use_wallclock_as_timestamps 1 -i -
     -f f32le -ar {arate} -ac {achannels} -probesize 32 -i {audio}
@@ -366,6 +385,6 @@ profiles:
     -i ddagrab=output_idx={monitor}:framerate={fps}:video_size={w}x{h}:offset_x={x}:offset_y={y}:draw_mouse={draw_mouse}:dup_frames=0
     -f f32le -ar {arate} -ac {achannels} -probesize 32 -i {audio}
     -vf hwdownload,format=bgra,setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=pc
-    -c:v hevc_amf -usage transcoding -quality quality -rc cqp -qp_i 26 -qp_p 26 -bf 0 -g 120
+    -c:v hevc_amf -usage transcoding -quality quality -rc cqp -qp_i 24 -qp_p 26 -bf 0 -g 240
     -fps_mode vfr
     -c:a aac -b:a 256k -ac 2

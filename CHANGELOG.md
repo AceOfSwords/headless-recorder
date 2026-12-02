@@ -9,6 +9,16 @@ in [docs/engineering.md](docs/engineering.md#releasing).
 
 ## Unreleased
 
+- The default profile is now `wgc`, the AMD graphics-card encoder, which costs a game almost
+  nothing. The old default, x264 in full colour on the CPU, is now called `wgc_desktop`: use
+  it for code, terminals and other coloured text that must stay exact. On a PC without an AMD
+  card the recorder still picks the first profile that works.
+- `wgc` and `wgc_small` make files about 15% smaller in games and 25-30% smaller on the
+  desktop, at the same or better quality, by spacing keyframes 4 seconds apart and making each
+  one sharper. Seeking and cutting now snap to 4-second steps.
+- An existing `headless-recorder.yaml` keeps its own profiles and settings. To get the new
+  ones, delete it (it is recreated with the defaults) or copy the profiles across.
+
 - The log now says when the recorder was closed from the tray menu, when it exited, and the
   error if it ever crashes. Before, a run that was simply closed looked the same as a crash.
 

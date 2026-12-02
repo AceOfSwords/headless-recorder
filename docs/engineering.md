@@ -13,7 +13,7 @@ Intel and CPU profiles are reasonable starting points, not measured results.
 At startup every encoder the profiles name is tested with a real three-frame encode (the
 `ffmpeg -encoders` list cannot tell you, it names every vendor whatever the hardware). If the
 selected profile's encoder does not work on this PC, the recorder switches once to the first
-profile in the file whose encoder does - `wgc_nvenc`, `wgc_qsv`, then `wgc_x264` - and says so
+profile in the file whose encoder does - `wgc_nvenc`, `wgc_qsv`, then `wgc_desktop` - and says so
 in a notification.
 
 ## Profiles are raw FFmpeg argv
@@ -52,11 +52,13 @@ Measured at 3440x1440x60, per second of capture:
 | NV12 capped to 60 *(current)* | 0.44 GB/s |
 | NV12 capped, `scale: 0.67` | 0.20 GB/s |
 
-**`wgc_x264` is 4:4:4, for sharp text.** Windows draws text with ClearType, which puts thin
+**`wgc_desktop` is 4:4:4, for sharp text.** Windows draws text with ClearType, which puts thin
 coloured fringes on each letter's edges. 4:2:0, one colour sample per 2x2 block of pixels,
 averages the fringes into a muddy, washed-out halo: a music player's track list stays sharp,
-but its coloured text comes out grubby. `wgc_x264` keeps a colour per pixel
-(`-pix_fmt yuv444p`), so text comes out as it was on screen, for about 15% more data. The GPU
+but its coloured text comes out grubby. `wgc_desktop` keeps a colour per pixel
+(`-pix_fmt yuv444p`), so text comes out as it was on screen (measured in note 24). It encodes
+on the CPU, which is why it is not the default: several cores are affordable on a desktop and
+not under a game. It was the default until 0.1.0, as `wgc_x264`. The GPU
 profiles stay 4:2:0 because the AMD encoders accept nothing else (`hevc_amf`, `h264_amf` and
 `av1_amf` take only `nv12`/`yuv420p`). A profile that encodes 4:4:4 is sent BGRA frames
 automatically, whatever `pixel_format` says, because NV12 has already halved the colour;
@@ -107,10 +109,15 @@ throughout these notes.
 
 | Profile | Codec | Size | VMAF | Cost |
 |---|---|---|---|---|
-| `wgc_x264` *(default)* | H.264 crf23 4:4:4 via WGC | - | - | CPU + a pipe |
-| `wgc` | HEVC cqp26 via WGC | 138 MB | 96.4 | GPU + a pipe |
+| `wgc` *(default)* | HEVC cqp26 via WGC | 138 MB | 96.4 | GPU + a pipe |
 | `wgc_small` | HEVC cqp30 via WGC | 78 MB | 88.9 | GPU + a pipe |
+| `wgc_desktop` | H.264 crf23 4:4:4 via WGC | - | - | several CPU cores + a pipe |
 | `ddagrab_fallback` | HEVC cqp26 via ddagrab | - | - | GPU; drops frames under load |
+
+These rows were measured with flat QP and keyframes every 2s. The AMD profiles now use a
+keyframe QP two lower and keyframes every 4s, which is smaller and better at once (note 23);
+on that note's clip `wgc` comes to 25.8 MB per 20s at VMAF 93.7, `wgc_small` to 13.6 MB at 88.2
+and `wgc_desktop` to 19.0 MB at 89.9.
 
 `ddagrab_fallback` is not a quality choice. It exists because Desktop Duplication is the only
 capture path available below Windows 10 2004 (19041), and because it is the control experiment:
@@ -265,6 +272,39 @@ on a recorded clip, and it reproduces them. The pipeline notes were measured liv
 
 22. **`-usage high_quality` is still wrong even though AMD recommends it.** Their guide targets
     offline transcoding. See note 7: a 19x throughput collapse, unusable for live capture.
+
+Notes 23-25 come from `tools/bench.sh` against two lossless **4:4:4** references at
+3440x1440x60, 20s each: a PoE2 town scene with item tooltips open, and a desktop with
+syntax-coloured code in an editor (ClearType). `text_c_db` is chroma SSIM inside a rectangle
+of text only, in dB; VMAF cannot see colour at all.
+
+23. **Fewer, better keyframes: `-qp_i` two below `-qp_p`, and `-g 240`.** Each alone helps;
+    together they are smaller and better at once, at every QP tried:
+
+    | clip, QP | flat, `-g 120` | `-qp_i -2`, `-g 240` |
+    |---|---|---|
+    | PoE2, 26 | 27.55 MB, VMAF 93.30 | 25.84 MB, VMAF 93.73 |
+    | PoE2, 30 | 14.72 MB, VMAF 87.49 | 13.56 MB, VMAF 88.19 |
+    | desktop, 26 | 5.75 MB, VMAF 95.93 | 4.43 MB, VMAF 96.31 |
+
+    `-g 240` alone was 5-9% smaller at equal VMAF on PoE2 and ~26% on the desktop, where
+    almost every bit is spent on keyframes. This supersedes note 11 at this resolution. The
+    cost is seeking and cutting in 4s steps.
+24. **4:4:4 is worth it for ClearType text, and only 4:4:4 is.** On the desktop clip's text,
+    `text_c_db` for every 4:2:0 encode stopped at ~11.1 however many bits it got (VBAQ at
+    22 MB reached 11.1; the tuned `wgc` scores 10.1 at 4.4 MB). x264 4:4:4 crf23 scored 14.6,
+    and x264 4:2:0 at the same crf 10.0 - so the gain is all subsampling, none of it x264.
+    Visible at 4x zoom as darkened, blotchy orange keywords and a coloured haze on grey text.
+    On PoE2's tooltips the same comparison could not be seen: the game's UI font is not
+    ClearType. Hence `wgc` for games and the default, `wgc_desktop` for text on the desktop.
+25. **What did not help.** `qvbr` and `hqvbr` encode at ~50-60 fps on 720p (cqp ~600) - far too
+    slow live at 3440x1440. Preanalysis fails `Init()` under `hqvbr` and never finished under
+    `vbr_peak`. VBAQ under `vbr_peak` is ~10% larger than CQP at equal VMAF. `-bf` is accepted
+    by `hevc_amf` on RDNA2 but ignored (byte-identical output). `pixel_format: bgra`, letting
+    AMF convert, gave the worst chroma of all on both clips, and on a still of the desktop it
+    also lost luma badly (27.7 dB against 42.7 for nv12), which looks like a levels or matrix
+    mismatch inside AMF; `ddagrab_fallback` goes that way and has not been looked at.
+
 
 **Encoder**
 
