@@ -9,6 +9,8 @@ in [docs/engineering.md](docs/engineering.md#releasing).
 
 ## Unreleased
 
+## 0.1.0 - 2026-12-02
+
 The first release.
 
 - Record a window, a region or a whole display to MP4: press **Ctrl+Shift+5**, click or drag,
