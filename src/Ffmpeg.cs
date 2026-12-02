@@ -96,6 +96,21 @@ internal static partial class Ffmpeg
     // the stderr ring buffer we keep for diagnostics.
     private static readonly string[] GlobalArgs = ["-hide_banner", "-nostats", "-loglevel", "info", "-y"];
 
+    /// <summary>
+    /// The smallest frame a profile's encoder is given; smaller selections are padded with
+    /// black up to it (see GpuConverter). GPU encoders only: AMD's reject small frames, and one
+    /// hung the driver on a 128x128 test frame. 640x360 is above every size seen failing and
+    /// below every size seen working. x264 and the other CPU encoders take any size.
+    /// </summary>
+    public static Size MinFrameFor(Config cfg, string profileName)
+    {
+        var encoders = MachineProbe.VideoEncoders(cfg.ProfileArgs(profileName));
+        bool gpu = encoders.Any(e => e.EndsWith("_amf", StringComparison.OrdinalIgnoreCase)
+                                  || e.EndsWith("_nvenc", StringComparison.OrdinalIgnoreCase)
+                                  || e.EndsWith("_qsv", StringComparison.OrdinalIgnoreCase));
+        return gpu ? new Size(640, 360) : Size.Empty;
+    }
+
     public static Dictionary<string, string> Placeholders(Config cfg, CaptureTarget t) => new()
     {
         ["w"] = t.Local.Width.ToString(),
@@ -249,7 +264,8 @@ internal static partial class Ffmpeg
         var cap = WgcCapture.Create(t, cfg.Capture.DrawMouse,
                                     nv12, cfg.Capture.EffectiveScale,
                                     cfg.Capture.Fps,
-                                    computeConvert: cfg.Capture.UseComputeConverter);
+                                    computeConvert: cfg.Capture.UseComputeConverter,
+                                    minSize: MinFrameFor(cfg, profileName));
         SystemAudio? audio = null;
         try
         {
@@ -452,11 +468,17 @@ internal static partial class Ffmpeg
     /// <summary>
     /// Runs a profile for a fraction of a second against a throwaway file, so a typo in the
     /// config is caught on save rather than at the moment you press the hotkey.
+    ///
+    /// The probe is 1280x720 in the format a real recording would send, for the same reason
+    /// the encoder test is (Machine.cs): AMD's RX 9000 encoders refuse small frames. At the
+    /// old 320x240 in bgra, a field log showed hevc_amf fail this check with "Init() failed
+    /// with error 5" on an RX 9070 XT whose encoder test had just passed at 1280x720, which
+    /// left the default profile in a config error on a card that records with it fine.
     /// </summary>
     public static bool DryRun(Config cfg, string profileName, out string log)
     {
         var mon = Monitors.ByIndex(cfg.Capture.Monitor);
-        var probe = new CaptureTarget(mon.OutputIndex, new Rectangle(0, 0, 320, 240), "probe", "probe");
+        var probe = new CaptureTarget(mon.OutputIndex, new Rectangle(0, 0, 1280, 720), "probe", "probe");
         var tmp = Path.Combine(Path.GetTempPath(),
                                $"{AppInfo.Name}-probe-{Guid.NewGuid():N}.{cfg.Output.RecordExt}");
         // Silence, not the sound card: this checks the argv, and must not fail - or capture
@@ -465,6 +487,9 @@ internal static partial class Ffmpeg
         try
         {
             var vars = Placeholders(cfg, probe);
+            bool wgc = cfg.BackendFor(profileName) == CaptureBackend.Wgc;
+            bool nv12 = wgc && cfg.WantNv12For(profileName);
+            if (nv12) vars["pixfmt"] = "nv12";
             var args = new List<string>(GlobalArgs);
             args.AddRange(ExpandProfile(cfg, profileName, vars, audio));
             args.Add("-t");
@@ -474,9 +499,14 @@ internal static partial class Ffmpeg
             // A WGC profile reads its video from the pipe, so an empty stdin would make the
             // dry run fail with "output file is empty" and condemn a perfectly good profile.
             // Feed it a few black frames of the probe size instead.
+            // nv12 is 1.5 bytes a pixel, bgra 4. Twelve frames covers the 0.2 s at 60 fps.
             byte[]? payload = null;
-            if (cfg.BackendFor(profileName) == CaptureBackend.Wgc)
-                payload = new byte[probe.Local.Width * probe.Local.Height * 4 * 12];
+            if (wgc)
+            {
+                int frame = probe.Local.Width * probe.Local.Height;
+                frame = nv12 ? frame * 3 / 2 : frame * 4;
+                payload = new byte[frame * 12];
+            }
 
             var (ok, output) = RunToCompletion(cfg, args, 25000, payload);
             log = output;

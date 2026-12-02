@@ -348,6 +348,18 @@ of text only, in dB; VMAF cannot see colour at all.
     (every recorded piece was below every unrecorded one), but three pieces of different
     fights cannot size it.
 
+27. **GPU encoders get at least 640x360.** AMD's encoders reject small frames: on an
+    RX 9070 XT, AV1 failed at 182x122 (528x210 worked) and HEVC at 320x240 and 256x256
+    (`Init() failed with error 5`), and on the RX 6950 XT here a 128x128 HEVC test frame
+    hung the GPU until Windows reset the driver. So a selection smaller than 640x360, for a
+    profile using `_amf`, `_nvenc` or `_qsv`, is centred in a black frame that size by the
+    converter, rather than recording more of the screen around it, which could show
+    something private and is impossible for a captured window. The same limit is why the
+    profile check (`Ffmpeg.DryRun`) now encodes 1280x720 in the format a recording sends:
+    at 320x240 in bgra it failed `wgc` on the RX 9070 XT, so 0.2.0 started there with a
+    config error. Do not probe the limits on a real card; a hung driver is not an error
+    message. `--record-monitor 0 --region x,y,w,h` records a small region for testing.
+
 **Encoder**
 
 6. **HEVC beats H.264 on both axes here** — smaller *and* faster (384 vs 199 fps in the

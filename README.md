@@ -229,7 +229,7 @@ asks for the recordings folder once more), or copy the new parts over from a fre
 headless-recorder --check                   validate the config, list displays, test every profile
 headless-recorder --windows                 list the windows the selector would offer
 headless-recorder --record-monitor 0        record a display without the selector
-                  [--seconds 6]
+                  [--seconds 6] [--region x,y,w,h]
 headless-recorder --screenshot-monitor 0    screenshot a display to the clipboard (and folder)
 headless-recorder --screenshot-all          the same, every display on one image
 headless-recorder --download-ffmpeg         fetch FFmpeg into the ffmpeg folder beside the exe

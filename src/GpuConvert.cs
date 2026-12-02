@@ -54,6 +54,13 @@ internal sealed class GpuConverter : IDisposable
     private Rectangle _crop;
     private double _scale;
 
+    // The picture inside the output frame. Normally the whole frame; smaller only when the
+    // frame was padded up to a minimum size, centred, with black around it.
+    private int _contentW, _contentH, _padX, _padY;
+
+    /// <summary>True if the frame was padded up to the minimum size the encoder needs.</summary>
+    public bool Padded => _contentW != OutWidth || _contentH != OutHeight;
+
     // Video processor path.
     private ID3D11VideoDevice? _videoDevice;
     private ID3D11VideoContext? _videoContext;
@@ -92,6 +99,8 @@ internal sealed class GpuConverter : IDisposable
             uint2  outSize;  // even in both dimensions
             float2 stride;   // source pixels per output pixel; exactly 1 at scale 1
             float2 invSrc;   // 1 / source texture size, for bilinear sampling
+            int2   pad;      // where the picture starts in the frame; even, 0 unless padded
+            uint2  content;  // the picture's size; even, equal to outSize unless padded
         };
         Texture2D<float4>         src   : register(t0);
         SamplerState              lin   : register(s0);
@@ -115,10 +124,22 @@ internal sealed class GpuConverter : IDisposable
             uint2 p = c * 2;
             if (p.x >= outSize.x || p.y >= outSize.y) return;
 
-            float3 a = Fetch(p);
-            float3 b = Fetch(p + uint2(1, 0));
-            float3 d = Fetch(p + uint2(0, 1));
-            float3 e = Fetch(p + uint2(1, 1));
+            // Padding is black. pad and content are even, so a 2x2 block is either wholly
+            // picture or wholly padding and the chroma average never mixes the two.
+            int2 r = int2(p) - pad;
+            if (r.x < 0 || r.y < 0 || r.x >= (int)content.x || r.y >= (int)content.y)
+            {
+                outY[p] = 0; outY[p + uint2(1, 0)] = 0;
+                outY[p + uint2(0, 1)] = 0; outY[p + uint2(1, 1)] = 0;
+                outUV[c] = float2(0.5, 0.5);
+                return;
+            }
+            uint2 q = uint2(r);
+
+            float3 a = Fetch(q);
+            float3 b = Fetch(q + uint2(1, 0));
+            float3 d = Fetch(q + uint2(0, 1));
+            float3 e = Fetch(q + uint2(1, 1));
             outY[p]               = dot(a, KY);
             outY[p + uint2(1, 0)] = dot(b, KY);
             outY[p + uint2(0, 1)] = dot(d, KY);
@@ -137,6 +158,8 @@ internal sealed class GpuConverter : IDisposable
         public uint OutW, OutH;
         public float StrideX, StrideY;
         public float InvSrcW, InvSrcH;
+        public int PadX, PadY;
+        public uint ContentW, ContentH;
     }
 
     /// <summary>
@@ -146,13 +169,13 @@ internal sealed class GpuConverter : IDisposable
     /// if it cannot be set up, the video processor is used instead and the reason is logged.
     /// </summary>
     public static GpuConverter? TryCreate(IntPtr devicePtr, Rectangle crop, double scale,
-                                          bool useCompute, out string error)
+                                          bool useCompute, Size minSize, out string error)
     {
         error = string.Empty;
         var c = new GpuConverter();
         try
         {
-            c.Init(devicePtr, crop, scale, useCompute);
+            c.Init(devicePtr, crop, scale, useCompute, minSize);
             return c;
         }
         catch (Exception ex)
@@ -163,17 +186,31 @@ internal sealed class GpuConverter : IDisposable
         }
     }
 
-    private void Init(IntPtr devicePtr, Rectangle crop, double scale, bool useCompute)
+    /// <param name="minSize">
+    /// The smallest frame the encoder accepts; a smaller picture is centred in a black frame
+    /// this size. AMD's encoders reject small frames - an RX 9070 XT failed AV1 at 182x122 and
+    /// HEVC at 320x240 - and on an RX 6950 XT a 128x128 HEVC test frame hung the driver
+    /// outright. Padding rather than recording more of the screen keeps the recording to
+    /// exactly what was selected, and works for a captured window, which has nothing around it.
+    /// </param>
+    private void Init(IntPtr devicePtr, Rectangle crop, double scale, bool useCompute, Size minSize)
     {
         if (crop.Width <= 0 || crop.Height <= 0)
             throw new ArgumentException("capture rectangle is empty");
 
         // NV12 carries one chroma sample per 2x2 block, so both dimensions must be even. Round
         // down: a row of padding is less wrong than a row of garbage.
-        int outW = Math.Max(2, (int)Math.Round(crop.Width * scale)) & ~1;
-        int outH = Math.Max(2, (int)Math.Round(crop.Height * scale)) & ~1;
+        int contentW = Math.Max(2, (int)Math.Round(crop.Width * scale)) & ~1;
+        int contentH = Math.Max(2, (int)Math.Round(crop.Height * scale)) & ~1;
+        int outW = Math.Max(contentW, minSize.Width & ~1);
+        int outH = Math.Max(contentH, minSize.Height & ~1);
         OutWidth = outW;
         OutHeight = outH;
+        _contentW = contentW;
+        _contentH = contentH;
+        // Even, so 2x2 chroma blocks line up with the picture's edge.
+        _padX = ((outW - contentW) / 2) & ~1;
+        _padY = ((outH - contentH) / 2) & ~1;
         _crop = crop;
         _scale = scale;
 
@@ -302,10 +339,14 @@ internal sealed class GpuConverter : IDisposable
         _videoContext.VideoProcessorSetStreamAutoProcessingMode(_processor, 0, false);
         _videoContext.VideoProcessorSetStreamSourceRect(_processor, 0, true,
             new Vortice.RawRect(crop.Left, crop.Top, crop.Right, crop.Bottom));
+        // The picture goes in its own rectangle, centred when the frame is padded; the rest of
+        // the frame is filled with the background colour, black.
         _videoContext.VideoProcessorSetStreamDestRect(_processor, 0, true,
-            new Vortice.RawRect(0, 0, outW, outH));
+            new Vortice.RawRect(_padX, _padY, _padX + _contentW, _padY + _contentH));
         _videoContext.VideoProcessorSetOutputTargetRect(_processor, true,
             new Vortice.RawRect(0, 0, outW, outH));
+        _videoContext.VideoProcessorSetOutputBackgroundColor(_processor, false,
+            new VideoColor { Rgba = new VideoColorRgba { R = 0, G = 0, B = 0, A = 1 } });
     }
 
 
@@ -338,9 +379,11 @@ internal sealed class GpuConverter : IDisposable
             OriginX = _crop.Left, OriginY = _crop.Top,
             OutW = (uint)OutWidth, OutH = (uint)OutHeight,
             // Exactly 1 at scale 1, so the shader takes its exact-load path.
-            StrideX = _scale == 1.0 ? 1f : (float)_crop.Width / OutWidth,
-            StrideY = _scale == 1.0 ? 1f : (float)_crop.Height / OutHeight,
+            StrideX = _scale == 1.0 ? 1f : (float)_crop.Width / _contentW,
+            StrideY = _scale == 1.0 ? 1f : (float)_crop.Height / _contentH,
             InvSrcW = 1f / src.W, InvSrcH = 1f / src.H,
+            PadX = _padX, PadY = _padY,
+            ContentW = (uint)_contentW, ContentH = (uint)_contentH,
         };
         _context.UpdateSubresource(in p, _params!);
 

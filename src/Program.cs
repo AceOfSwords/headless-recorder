@@ -69,10 +69,25 @@ internal static class Program
             int seconds = 5;
             int si = args.IndexOf("--seconds");
             if (si >= 0 && si + 1 < args.Count && int.TryParse(args[si + 1], out var s)) seconds = s;
+            // --region x,y,w,h: part of the display, in its own pixels. For testing sizes the
+            // whole display never hits, such as the GPU encoders' minimum frame.
+            Rectangle? region = null;
+            int ri = args.IndexOf("--region");
+            if (ri >= 0)
+            {
+                var parts = ri + 1 < args.Count ? args[ri + 1].Split(',') : [];
+                if (parts.Length != 4 || !parts.All(p => int.TryParse(p, out _)))
+                {
+                    WithConsole(() => Console.WriteLine("--region wants x,y,w,h, like 100,100,320,200"));
+                    return 2;
+                }
+                var v = parts.Select(int.Parse).ToArray();
+                region = new Rectangle(v[0], v[1], v[2], v[3]);
+            }
 
             EnsureConfig(cfgPath);
             int rc = 0;
-            WithConsole(() => rc = RecordMonitor(cfgPath, monitor, seconds));
+            WithConsole(() => rc = RecordMonitor(cfgPath, monitor, seconds, region));
             return rc;
         }
 
@@ -204,6 +219,7 @@ internal static class Program
               headless-recorder --check                  validate config, list displays, dry-run profiles
               headless-recorder --record-monitor N       record a whole display non-interactively
                                 [--seconds S]            duration, default 5
+                                [--region x,y,w,h]       only that part of the display
               headless-recorder --screenshot-monitor N   screenshot a whole display to the clipboard
                                                          (and the screenshots folder, if saving is on)
               headless-recorder --screenshot-all         the same, every display on one image
@@ -488,7 +504,7 @@ internal static class Program
         }
     }
 
-    private static int RecordMonitor(string cfgPath, int monitorIndex, int seconds)
+    private static int RecordMonitor(string cfgPath, int monitorIndex, int seconds, Rectangle? region)
     {
         var cfg = Config.Load(cfgPath, out var err);
         if (err != null)
@@ -498,7 +514,10 @@ internal static class Program
         }
 
         var mon = Monitors.ByIndex(monitorIndex);
-        var target = CaptureTarget.FromVirtualRect(mon.Bounds, "display" + mon.OutputIndex, "display", out var gerr);
+        var rect = region is { } r ? new Rectangle(mon.Bounds.X + r.X, mon.Bounds.Y + r.Y, r.Width, r.Height)
+                                   : mon.Bounds;
+        var target = CaptureTarget.FromVirtualRect(rect, "display" + mon.OutputIndex,
+                                                   region == null ? "display" : "region", out var gerr);
         if (target == null)
         {
             Console.WriteLine("cannot build capture target: " + gerr);

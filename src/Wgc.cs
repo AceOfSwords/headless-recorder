@@ -259,7 +259,8 @@ internal sealed class WgcCapture : IDisposable
     /// false so an odd-sized window keeps its last pixel.
     /// </param>
     public static WgcCapture Create(CaptureTarget t, bool drawMouse, bool wantNv12, double scale,
-                                    int targetFps, bool alignEven = true, bool computeConvert = true)
+                                    int targetFps, bool alignEven = true, bool computeConvert = true,
+                                    Size minSize = default)
     {
         if (!IsSupported())
             throw new NotSupportedException("Windows.Graphics.Capture is not available on this system");
@@ -269,7 +270,7 @@ internal sealed class WgcCapture : IDisposable
         {
             cap.StartComThread();
             cap._frameInterval = targetFps > 0 ? 10_000_000L / targetFps : 0;
-            cap.ComInvoke(() => cap.Init(t, drawMouse, wantNv12, scale, alignEven, computeConvert));
+            cap.ComInvoke(() => cap.Init(t, drawMouse, wantNv12, scale, alignEven, computeConvert, minSize));
             return cap;
         }
         catch
@@ -413,7 +414,8 @@ internal sealed class WgcCapture : IDisposable
         }
     }
 
-    private void Init(CaptureTarget t, bool drawMouse, bool wantNv12, double scale, bool alignEven, bool computeConvert)
+    private void Init(CaptureTarget t, bool drawMouse, bool wantNv12, double scale, bool alignEven, bool computeConvert,
+                      Size minSize)
     {
         int hr = D3D11CreateDevice(IntPtr.Zero, D3D_DRIVER_TYPE_HARDWARE, IntPtr.Zero,
                                    D3D11_CREATE_DEVICE_BGRA_SUPPORT, IntPtr.Zero, 0,
@@ -492,14 +494,15 @@ internal sealed class WgcCapture : IDisposable
         // automatically and ffmpeg is never told a size we are not sending.
         if (wantNv12)
         {
-            _converter = GpuConverter.TryCreate(_devicePtr, _crop, scale, computeConvert, out var convErr);
+            _converter = GpuConverter.TryCreate(_devicePtr, _crop, scale, computeConvert, minSize, out var convErr);
             if (_converter != null)
             {
                 Width = _converter.OutWidth;
                 Height = _converter.OutHeight;
                 PixelFormat = "nv12";
                 Log.Write($"wgc: gpu convert to nv12 ({_converter.Method}) at {Width}x{Height}" +
-                          (scale < 0.999 ? $" (scale {scale:0.###} of {_crop.Width}x{_crop.Height})" : ""));
+                          (scale < 0.999 ? $" (scale {scale:0.###} of {_crop.Width}x{_crop.Height})" : "") +
+                          (_converter.Padded ? $", padded with black from {_crop.Width}x{_crop.Height}: the encoder needs at least {minSize.Width}x{minSize.Height}" : ""));
             }
             else
             {
