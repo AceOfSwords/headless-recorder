@@ -125,6 +125,18 @@ internal sealed class CaptureCfg
     /// <summary>Clamped so a typo cannot produce a one-pixel recording or an upscale.</summary>
     public double EffectiveScale => Math.Clamp(Scale <= 0 ? 1.0 : Scale, 0.25, 1.0);
 
+    /// <summary>
+    /// WGC only: what turns the captured BGRA into nv12. compute (default) is a small shader
+    /// that averages each 2x2 block of colour; video is the driver's video processor, which on
+    /// AMD keeps one pixel of the four and leaves coloured text visibly blotchier. video runs
+    /// on the video hardware instead of the 3D engine, which is the only reason to choose it.
+    /// If compute cannot be set up, video is used and the log says why.
+    /// </summary>
+    public string Converter { get; set; } = "compute";
+
+    public bool UseComputeConverter =>
+        !string.Equals(Converter?.Trim(), "video", StringComparison.OrdinalIgnoreCase);
+
     public bool WantNv12 =>
         !string.Equals(PixelFormat?.Trim(), "bgra", StringComparison.OrdinalIgnoreCase);
 }

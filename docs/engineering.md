@@ -305,6 +305,48 @@ of text only, in dB; VMAF cannot see colour at all.
     also lost luma badly (27.7 dB against 42.7 for nv12), which looks like a levels or matrix
     mismatch inside AMF; `ddagrab_fallback` goes that way and has not been looked at.
 
+26. **The colour converter is our own shader** (`capture.converter: compute`). A still of
+    syntax-coloured code was shown fullscreen, captured losslessly with ddagrab as the
+    reference, then recorded by the recorder at QP 10, where the encoder hides nothing, and
+    the text area scored by chroma SSIM:
+
+    | Halving the colour with | chroma dB |
+    |---|---|
+    | AMD `ID3D11VideoProcessor` (the old path, `converter: video`) | 9.85 |
+    | ffmpeg nearest-neighbour | 9.92 |
+    | ffmpeg bilinear / bicubic / lanczos | 10.37 / 10.93 / 11.05 |
+    | ffmpeg area (2x2 average) | 11.10 |
+    | **our compute shader (2x2 average)** | **11.10** |
+
+    So the driver keeps one pixel of each 2x2 block and drops three, and the shader recovers
+    the whole 1.25 dB; luma is identical (42.7 dB) on both. After encoding at the default QP
+    the gain is smaller, about 0.4 dB on the desktop clip and 0.7 dB in PoE2, and visible
+    only zoomed in on coloured text: 11.1 dB is the 4:2:0 ceiling, and past it only
+    `wgc_desktop` helps. At `scale: 0.5` the shader's luma is 37.0 dB against an area-scaled
+    reference where the video processor's is 12.0, so its scaler is shifted or soft as well.
+    The cost is one dispatch on the 3D engine instead of the video engine, and in game it is
+    nothing measurable. PoE2, 3440x1440, uncapped and GPU-bound, standing in a busy town,
+    PresentMon over 3 rounds x 60 s per condition in rotated order:
+
+    | | avg fps | 1% low | game GPU ms/frame | recorder drops |
+    |---|---|---|---|---|
+    | not recording | 140.1 | 109.6 | 7.06 | - |
+    | `converter: video` | 129.1 | 112.4 | 7.19 | 0 |
+    | `converter: compute` | 129.0 | 109.5 | 7.20 | 0 |
+
+    Video and compute are within run-to-run noise of each other (single runs spread
+    128.5-130.0 fps); the 1% gap is one cold first-round run (103.7), and rounds 2-3 alone
+    give 112.8 against 112.4. Recording itself costs ~8% fps when the GPU has no headroom,
+    with the game's GPU time up only 2% and Independent Flip kept throughout, so the cost
+    is the capture and encode alongside the game, not the converter and not the readout.
+
+    A blind follow-up in real map combat (30 s pieces rotating the three conditions, readout
+    off, 3 pieces each, unfocused stretches removed) is noisier but agrees: 0 frames dropped
+    in every recorded piece (59.6-59.9 fps written), compute 84.1 avg / 55.8 1% low against
+    video 73.8 / 49.0 and not recording 101.8 / 52.6. Lows and stutter spikes are no worse
+    while recording; the average-fps cost of recording looks larger in combat than in town
+    (every recorded piece was below every unrecorded one), but three pieces of different
+    fights cannot size it.
 
 **Encoder**
 

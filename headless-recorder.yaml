@@ -65,6 +65,16 @@ capture:
   # scale below has no effect on bgra frames.
   pixel_format: nv12
 
+  # WGC with nv12 only. What turns the captured frame into nv12 on the GPU.
+  #
+  # compute is a small shader of the recorder's own. It averages each 2x2 block of colour,
+  # which is the best 4:2:0 can do for coloured text: measured identical to ffmpeg's best
+  # filter. video is the driver's video processor, the old path, which on AMD
+  # keeps one pixel of each four and leaves coloured text edges visibly blotchier. The only
+  # reason to pick video is that it runs on the video hardware rather than the 3D engine a
+  # game is using. If compute cannot start, the recorder uses video and says so in the log.
+  converter: compute
+
   # WGC only. Capture at this fraction of the selected size, scaled on the GPU before readout.
   #
   # This is the ONE setting here that trades picture for throughput, which is why it is 1.0.

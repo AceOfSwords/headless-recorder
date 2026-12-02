@@ -18,6 +18,9 @@ in [docs/engineering.md](docs/engineering.md#releasing).
   one sharper. Seeking and cutting now snap to 4-second steps.
 - An existing `headless-recorder.yaml` keeps its own profiles and settings. To get the new
   ones, delete it (it is recreated with the defaults) or copy the profiles across.
+- Coloured text in `wgc` recordings is cleaner: the recorder now converts colour with its own
+  GPU shader, which blends each 2x2 block of pixels where the graphics driver dropped three of
+  the four. `capture: converter: video` in the config brings back the old way.
 
 - The log now says when the recorder was closed from the tray menu, when it exited, and the
   error if it ever crashes. Before, a run that was simply closed looked the same as a crash.

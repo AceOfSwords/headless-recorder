@@ -248,7 +248,8 @@ internal static partial class Ffmpeg
             Log.Write($"wgc: {profileName} encodes 4:4:4, so capturing bgra (nv12 would halve the colour detail)");
         var cap = WgcCapture.Create(t, cfg.Capture.DrawMouse,
                                     nv12, cfg.Capture.EffectiveScale,
-                                    cfg.Capture.Fps);
+                                    cfg.Capture.Fps,
+                                    computeConvert: cfg.Capture.UseComputeConverter);
         SystemAudio? audio = null;
         try
         {
