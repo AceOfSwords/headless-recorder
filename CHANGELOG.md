@@ -9,6 +9,8 @@ in [docs/engineering.md](docs/engineering.md#releasing).
 
 ## Unreleased
 
+## 0.2.0 - 2026-12-02
+
 - The default profile is now `wgc`, the AMD graphics-card encoder, which costs a game almost
   nothing. The old default, x264 in full colour on the CPU, is now called `wgc_desktop`: use
   it for code, terminals and other coloured text that must stay exact. On a PC without an AMD
@@ -16,14 +18,18 @@ in [docs/engineering.md](docs/engineering.md#releasing).
 - `wgc` and `wgc_small` make files about 15% smaller in games and 25-30% smaller on the
   desktop, at the same or better quality, by spacing keyframes 4 seconds apart and making each
   one sharper. Seeking and cutting now snap to 4-second steps.
-- An existing `headless-recorder.yaml` keeps its own profiles and settings. To get the new
-  ones, delete it (it is recreated with the defaults) or copy the profiles across.
 - Coloured text in `wgc` recordings is cleaner: the recorder now converts colour with its own
   GPU shader, which blends each 2x2 block of pixels where the graphics driver dropped three of
-  the four. `capture: converter: video` in the config brings back the old way.
-
+  the four. It costs games nothing measurable. `capture: converter: video` in the config
+  brings back the old way.
+- New profile `wgc_av1`, for AMD RX 7000 and 9000 cards, which can encode AV1. Its settings
+  are a cautious first guess that has not been checked on such a card yet. Other cards show
+  it greyed out.
 - The log now says when the recorder was closed from the tray menu, when it exited, and the
   error if it ever crashes. Before, a run that was simply closed looked the same as a crash.
+- An existing `headless-recorder.yaml` keeps its own profiles and settings, so none of the
+  profile changes above reach it by themselves. To get them, delete it (it is recreated with
+  the defaults, and asks for the recordings folder again) or copy the profiles across.
 
 ## 0.1.0 - 2026-12-02
 
