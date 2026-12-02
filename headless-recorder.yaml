@@ -311,6 +311,23 @@ profiles:
     -fps_mode vfr
     -c:a aac -b:a 256k -ac 2
 
+  # AV1 on AMD RX 7000 / 9000 (RDNA3 and newer). NOT MEASURED: RDNA2, which every other
+  # number here comes from, has no AV1 encoder, so on such a card this profile is greyed out.
+  # Same shape as wgc - 4 s keyframes, keyframes a step sharper, no B-frames - but av1_amf
+  # counts quality 0-255, not HEVC's 0-51, so wgc's 24/26 would be near-lossless and huge.
+  # 96/104 is roughly four times the HEVC scale, deliberately on the sharp side: a file that
+  # is too big is obvious, one that is too soft is not. Expect it to need tuning upward once
+  # a real recording has been checked. MP4 plays AV1 with no special tag, so there is no
+  # finalize override.
+  wgc_av1: >-
+    -f rawvideo -pixel_format {pixfmt} -video_size {w}x{h} -framerate {fps}
+    -use_wallclock_as_timestamps 1 -i -
+    -f f32le -ar {arate} -ac {achannels} -probesize 32 -i {audio}
+    -vf setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=pc
+    -c:v av1_amf -usage transcoding -quality quality -rc cqp -qp_i 96 -qp_p 104 -bf 0 -g 240
+    -fps_mode vfr
+    -c:a aac -b:a 256k -ac 2
+
   # ---------------------------------------------------------------------------------------
   # OTHER GPUs. Everything above encodes with hevc_amf and simply fails without an AMD card.
   #

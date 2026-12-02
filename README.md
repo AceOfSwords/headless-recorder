@@ -119,12 +119,19 @@ menu. Profiles your PC cannot run are greyed out.
 |---|---|
 | Games and anything else, on an AMD graphics card *(default)* | `wgc` |
 | The same, smaller files | `wgc_small` |
+| Games, on an AMD RX 7000 or 9000, in AV1 *(untested, see below)* | `wgc_av1` |
 | Games, on an NVIDIA card | `wgc_nvenc` |
 | Games, on Intel graphics | `wgc_qsv` |
 | Code, terminals, coloured text that must stay exact | `wgc_desktop` |
 
 Without an AMD card the default cannot run, and the recorder switches by itself to the first
 profile that works on your PC, and tells you so.
+
+**About `wgc_av1`.** AV1 is a newer format that can make smaller files at the same quality,
+but only AMD RX 7000 and 9000 cards can encode it; on older cards the profile is greyed out.
+Its settings are a cautious first guess, not yet checked on a real card, so expect larger
+files than it will eventually make. AV1 plays in current browsers, VLC and mpv, but older
+phones and some editors cannot open it.
 
 **When to use `wgc_desktop`.** Windows draws text with thin coloured edges to make it look
 sharp. Most video stores colour at a quarter of the resolution, which turns those edges into a
