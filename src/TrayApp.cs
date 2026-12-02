@@ -216,7 +216,7 @@ internal sealed partial class TrayApp : IDisposable
             menu.Item("Reload config", ReloadConfig);
         menu.Item("Show log", () => ShellOpen(Log.FilePath));
         menu.Separator();
-        menu.Item("Quit", Quit);
+        menu.Item("Quit", () => { Log.Write("quit from the tray menu"); Quit(); });
 
         menu.Show(_msg.Handle);
     }

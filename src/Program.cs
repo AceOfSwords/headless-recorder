@@ -120,8 +120,14 @@ internal static class Program
         // than one question at install time.
         if (firstRun) AskWhereToSaveRecordings(cfgPath);
 
-        using var app = new TrayApp(cfgPath);
-        UiLoop.Run();
+        // Every way out says so in the log, so a run that simply ends there - closed from the
+        // tray, or killed - is never mistaken for a crash, and a crash is never silent.
+        AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+            Log.Write("CRASHED: " + e.ExceptionObject);
+
+        using (var app = new TrayApp(cfgPath))
+            UiLoop.Run();
+        Log.Write("exited");
         return 0;
     }
 

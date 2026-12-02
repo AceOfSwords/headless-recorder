@@ -9,6 +9,9 @@ in [docs/engineering.md](docs/engineering.md#releasing).
 
 ## Unreleased
 
+- The log now says when the recorder was closed from the tray menu, when it exited, and the
+  error if it ever crashes. Before, a run that was simply closed looked the same as a crash.
+
 ## 0.1.0 - 2026-12-02
 
 The first release.
